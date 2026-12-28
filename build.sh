@@ -1,8 +1,4 @@
 #!/bin/bash
-# Builds Convmog.app with the Swift compiler that ships with Xcode's Command Line Tools.
-#   ./build.sh            build and launch from ./build
-#   ./build.sh --install  build, copy to /Applications, and launch
-#   ./build.sh --check    build and self-test only (what CI runs)
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -15,18 +11,15 @@ if [ -t 1 ]; then
 else
   B=""; D=""; O=""; G=""; R=""; N=""; CLR=""
 fi
-# install.sh passes its step count in, so the numbering runs on across both scripts.
 STEP="${CONVMOG_STEP:-0}"
 TOTAL="${CONVMOG_TOTAL:-5}"
 [ "$MODE" = "--check" ] && [ -z "${CONVMOG_TOTAL:-}" ] && TOTAL=4
-step() { STEP=$((STEP + 1)); printf '\n%s[%s/%s]%s %s%s%s\n' "$O" "$STEP" "$TOTAL" "$N" "$B" "$*" "$N"; }   # what is happening
-why()  { printf '      %s%s%s\n' "$D" "$*" "$N"; }                                                          # and why
+step() { STEP=$((STEP + 1)); printf '\n%s[%s/%s]%s %s%s%s\n' "$O" "$STEP" "$TOTAL" "$N" "$B" "$*" "$N"; }
+why()  { printf '      %s%s%s\n' "$D" "$*" "$N"; }
 ok()   { printf '      %s✓%s %s\n' "$G" "$N" "$*"; }
 die()  { printf '\n%s✗ %s%s\n\n' "$R" "$*" "$N" >&2; exit 1; }
 rep()  { local s="" n="$2"; while [ "$n" -gt 0 ]; do s="${s}${1}"; n=$((n - 1)); done; printf '%s' "$s"; }
 
-# Runs "$@" quietly behind an animated bar sized for about $1 seconds, so a long silent step never
-# looks stuck; shows its output only if it fails.
 bar() {
   local expect="$1"; shift
   if [ ! -t 1 ]; then "$@"; return; fi
@@ -65,13 +58,11 @@ bar 40 swiftc -O -parse-as-library -swift-version 5 -suppress-warnings \
 step "Putting the app together"
 why "Adding its settings file, its version stamp and its icon in every size macOS uses."
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-# Stamp the commit this build came from, so install.sh can tell whether an update is needed.
 if [ -z "${CONVMOG_COMMIT:-}" ] && git rev-parse HEAD >/dev/null 2>&1; then
   CONVMOG_COMMIT="$(git rev-parse HEAD)"
   git diff --quiet HEAD 2>/dev/null || CONVMOG_COMMIT="${CONVMOG_COMMIT}-dirty"
 fi
 plutil -insert ConvmogCommit -string "${CONVMOG_COMMIT:-unknown}" "$APP/Contents/Info.plist"
-# App icon: one 1024px master → every size macOS wants (sips + iconutil are built in).
 if [ -f Resources/AppIcon.png ]; then
   ICONSET="build/AppIcon.iconset"
   rm -rf "$ICONSET" && mkdir -p "$ICONSET"
@@ -107,7 +98,6 @@ else
   why "A trial run; ./build.sh --install puts it in /Applications."
 fi
 if [ "$MODE" = "--install" ]; then
-  # Copy the new app in beside the old one first, so a failed copy (a full disk) leaves the old one working.
   rm -rf /Applications/Convmog.app.new
   cp -R "$APP" /Applications/Convmog.app.new || die "Couldn't copy into /Applications. Your current Convmog is untouched."
 fi

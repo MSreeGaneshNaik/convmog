@@ -2,15 +2,12 @@ import AppKit
 import ImageIO
 import PDFKit
 
-/// `Convmog --selftest` checks what a wrong drop would depend on: wedge maths, naming, file kinds, and the real
-/// engine on real files. build.sh runs it after compiling and refuses to install if anything fails.
 enum SelfTest {
     static func run() -> Bool {
-        _ = NSApplication.shared   // printing a document to PDF needs AppKit set up
+        _ = NSApplication.shared
         var failures: [String] = []
         func check(_ ok: Bool, _ what: String) { if !ok { failures.append(what) } }
 
-        // Every wedge centre maps back to its own wedge, for every wheel size.
         for n in 1...12 {
             let sweep = 2 * Double.pi / Double(n)
             for i in 0..<n {
@@ -20,7 +17,6 @@ enum SelfTest {
             }
         }
 
-        // Results never overwrite anything: a clash gets " 2".
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("convmog-selftest-\(UUID().uuidString)")
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -30,7 +26,6 @@ enum SelfTest {
         check(Engine.output(src, ext: "heic").lastPathComponent == "photo 2.heic", "a name clash must get \" 2\"")
         check(Engine.output(src, ext: "jpg").lastPathComponent == "photo.jpg", "a free name must be used as is")
 
-        // File kinds and the wedges they get.
         let at = { (name: String) in URL(fileURLWithPath: "/x/" + name) }
         check(Catalog.kind(at("a.tar.gz")) == .archive, "a.tar.gz is an archive")
         check(Catalog.kind(at("log.gz")) == .other, "a lone .gz is not an archive")
@@ -41,17 +36,14 @@ enum SelfTest {
         check(png.contains("JPG") && png.contains("PDF"), "a PNG is offered JPG and PDF (got \(png))")
         check(!png.contains("PNG"), "a PNG is not offered PNG")
 
-        // The mark's petal data parses and fills its 256 grid.
         let box = Mark.path(side: 256).bounds
         check(abs(box.width - 256) < 0.5 && abs(box.height - 256) < 0.5, "the mark fills its grid (got \(box))")
 
-        // Every kind that should be croppable gets a Crop wedge, and images keep Flip.
         let imageTools = Catalog.actions(for: [at("photo.png")], tools: true).map(\.label)
         check(imageTools.contains("Crop") && imageTools.contains("Flip"), "an image is offered Crop and Flip (got \(imageTools))")
         check(Catalog.actions(for: [at("scan.pdf")], tools: true).contains { $0.label == "Crop" }, "a PDF is offered Crop")
         check(Catalog.actions(for: [at("notes.docx")], tools: true).contains { $0.label == "Crop" }, "a Word doc is offered Crop")
 
-        // The real engine, on real files: Flip mirrors, Crop starts from the ink and cuts what was picked.
         do {
             let red = CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), blue = CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
             let pair = try makePNG(in: dir, "pair.png", 2, 1) { ctx in
@@ -61,7 +53,6 @@ enum SelfTest {
             let flipped = try rgba(Engine.flipImage(pair))
             check(flipped.count == 8 && flipped[2] > 200 && flipped[0] < 60, "Flip puts the right-hand pixel on the left (got \(flipped))")
 
-            // A 10×6 black block, 12px in and 8px down, on a 40×30 white sheet.
             let sheet = try makePNG(in: dir, "sheet.png", 40, 30) { ctx in
                 ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
                 ctx.setFillColor(CGColor(gray: 0, alpha: 1)); ctx.fill(CGRect(x: 12, y: 30 - 8 - 6, width: 10, height: 6))
@@ -76,13 +67,11 @@ enum SelfTest {
             check(size?.0 == 10 && size?.1 == 6, "Crop cuts an image to the picked area (got \(String(describing: size)))")
             check(darkShare(try rgba(cut)) > 0.95, "Crop cuts at the picked place, not just the picked size")
 
-            // Rotate turns clockwise: red|blue comes back as red over blue.
             let rotated = try Engine.rotateImage(pair)
             let upright = try rgba(rotated)
             check(Engine.pixelSize(rotated).map { $0 == (1, 2) } == true && upright[0] > 200 && upright[2] < 60,
                   "Rotate turns clockwise (got \(upright))")
 
-            // An iPhone-style photo stored sideways with an orientation tag comes out upright, tag reset.
             let sideways = dir.appendingPathComponent("sideways.jpg")
             try Engine.writeImage(Engine.flatten(Engine.loadImage(pair)), to: sideways, uti: "public.jpeg", quality: 1,
                                   props: [kCGImagePropertyOrientation: 6])
@@ -94,7 +83,6 @@ enum SelfTest {
             let shown = try Engine.cropPreview(sideways).size
             check(shown == CGSize(width: 1, height: 2), "the crop window measures a turned photo upright (got \(shown))")
 
-            // A screenshot has an alpha channel with every pixel solid (sheet.png is drawn like that): Compress makes a JPG.
             let solid = try Engine.loadImage(sheet)
             check(Engine.sourceHasAlpha(sheet) && !Engine.isTransparent(solid), "a solid picture with an alpha channel isn't transparent")
             check(try Engine.compressImage(sheet).pathExtension == "jpg", "Compress turns a solid screenshot-style PNG into a JPG")
@@ -104,8 +92,6 @@ enum SelfTest {
             }
             check(Engine.isTransparent(try Engine.loadImage(clearLogo)), "a logo on a clear background is transparent")
 
-            // Icons hold every size, and a wide logo fits inside them instead of being cut to its middle,
-            // whether it comes from a picture or from a vector (a one-page PDF, or an SVG where macOS reads SVG).
             let banner = try makePNG(in: dir, "banner.png", 400, 100) { ctx in
                 ctx.setFillColor(red); ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 100))
             }
@@ -126,7 +112,6 @@ enum SelfTest {
                 check(frameCount(svgIcon) == 7 && svgFits, "an SVG logo becomes a fitted ICO with 7 sizes (got \(frameCount(svgIcon)), fitted \(svgFits))")
             }
 
-            // A batch runs four at a time: four files that would all become dup.jpg still get four names.
             let kinds = ["png": "public.png", "bmp": "com.microsoft.bmp", "tiff": "public.tiff", "gif": "com.compuserve.gif"]
             var twins: [URL] = []
             for (e, uti) in kinds {
@@ -138,14 +123,12 @@ enum SelfTest {
             check(Set(jpgs.map(\.path)).count == 4 && jpgs.allSatisfy { fm.fileExists(atPath: $0.path) },
                   "a batch never gives two files the same name (got \(jpgs.map(\.lastPathComponent)))")
 
-            // A mixed batch going to JPG leaves the JPG in it alone instead of making a re-encoded copy.
             if let toJPG = Catalog.actions(for: [pair, sideways], tools: false).first(where: { $0.label == "JPG" }), case .now(let job) = toJPG.work {
                 check(try job([pair, sideways]).contains(sideways), "a JPG in a batch going to JPG is left as it is")
             } else {
                 failures.append("a PNG and a JPG together are offered JPG")
             }
 
-            // Documents: Markdown to Word and to PDF keep the text; HTML is read without fetching its web images.
             let md = dir.appendingPathComponent("notes.md")
             try "# Shopping\n\n- **milk** and eggs\n".write(to: md, atomically: true, encoding: .utf8)
             check(try Engine.loadDoc(Engine.convertDoc(md, to: "docx")).string.contains("milk"), "Markdown becomes a Word file with its text")
@@ -157,7 +140,6 @@ enum SelfTest {
             check(try Engine.loadDoc(html).string.contains("Hello page"), "an HTML page is read")
             check(try String(contentsOf: Engine.convertDoc(html, to: "txt"), encoding: .utf8).contains("Hello page"), "an HTML page converts with textutil")
 
-            // ZIP then Extract gives back the files, even one named like an option (zip's -m would delete the rest).
             let box = dir.appendingPathComponent("box")
             try fm.createDirectory(at: box, withIntermediateDirectories: true)
             let alpha = box.appendingPathComponent("a.txt"), dash = box.appendingPathComponent("-m")
@@ -169,7 +151,6 @@ enum SelfTest {
             let backDash = (try? String(contentsOf: opened.appendingPathComponent("-m"), encoding: .utf8)) ?? ""
             check(back == "alpha" && backDash == "dash", "ZIP then Extract gives back both files (got \"\(back)\", \"\(backDash)\")")
 
-            // Pictures over 2000px are scanned smaller; the box found must still land on the ink.
             let wide = try makePNG(in: dir, "wide.png", 4000, 300) { ctx in
                 ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 4000, height: 300))
                 ctx.setFillColor(CGColor(gray: 0, alpha: 1)); ctx.fill(CGRect(x: 1000, y: 300 - 100 - 50, width: 500, height: 50))
@@ -178,16 +159,12 @@ enum SelfTest {
             let onInk = abs(found.minX - 1000) <= 4 && abs(found.minY - 100) <= 4 && abs(found.width - 500) <= 8 && abs(found.height - 50) <= 8
             check(onInk, "the trimmed edges of a big picture land on the ink (got \(found))")
 
-            // 1080p fits inside 1920×1080 whichever way the photo is turned: 40×30 inside 16×9 is 12×9.
             let fitted = try Engine.pixelSize(Engine.resizeImage(sheet, fitting: 16, 9))
             check(fitted.map { $0 == (12, 9) } == true, "1080p fits both sides (got \(String(describing: fitted)))")
 
-            // Transparency is judged from the original file, so a RAW photo isn't turned into a PNG.
             check(!Engine.sourceHasAlpha(at("shot.nef")) && !Engine.sourceHasAlpha(sideways) && Engine.sourceHasAlpha(pair),
                   "RAW and JPEG count as opaque, a transparent PNG doesn't")
 
-            // An animated GIF is refused by image tools rather than quietly cut down to one frame.
-            // Two different frames with a delay, like a real animation (identical frames can be merged into one).
             let anim = dir.appendingPathComponent("anim.gif")
             let second = try makePNG(in: dir, "second.png", 2, 1) { ctx in
                 ctx.setFillColor(blue); ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 1))
@@ -202,7 +179,6 @@ enum SelfTest {
             check(frames == 2, "the test GIF has two frames (got \(frames))")
             check((try? Engine.rotateImage(anim)) == nil, "Rotate refuses an animated GIF")
 
-            // One broken file in a batch: the rest still run, and the error says how far it got.
             let broken = dir.appendingPathComponent("broken.png")
             fm.createFile(atPath: broken.path, contents: Data("not a picture".utf8))
             do {
@@ -214,13 +190,11 @@ enum SelfTest {
                 failures.append("a batch with a broken file reports how far it got (got \(error.localizedDescription))")
             }
 
-            // A multi-page export that fails part-way leaves no half-filled folder.
             let pages = try Engine.folder(sheet, suffix: " pages")
             fm.createFile(atPath: pages.appendingPathComponent("sheet 1.png").path, contents: Data([1]))
             _ = try? Engine.producing(pages) { throw ConvmogError("disk full") }
             check(!fm.fileExists(atPath: pages.path), "a failed multi-page export removes its folder")
 
-            // .ts is a video only when the bytes are a transport stream; otherwise it's TypeScript.
             let code = dir.appendingPathComponent("app.ts")
             try "export const answer = 42\n".write(to: code, atomically: true, encoding: .utf8)
             var packets = [UInt8](repeating: 0, count: 376)
@@ -231,7 +205,6 @@ enum SelfTest {
             check(Catalog.kind(code) == .other && !Catalog.wantsFFmpeg([code]) && Catalog.kind(stream) == .video,
                   "TypeScript isn't mistaken for video, a transport stream is video")
 
-            // A PDF page shown upright or turned: pick the block as it's shown, and the cropped page shows only the block.
             let pdf = try Engine.mergeToPDF([sheet])
             for degrees in [0, 90, 180, 270] {
                 let doc = try Engine.openPDF(pdf)
@@ -258,7 +231,6 @@ enum SelfTest {
         CGImageSourceCreateWithURL(url as CFURL, nil).map(CGImageSourceGetCount) ?? 0
     }
 
-    /// The icon's biggest size has clear rows at the top and solid red in the middle: the wide red logo was fitted, not cropped.
     private static func fitted(_ icon: URL) throws -> Bool {
         guard let s = CGImageSourceCreateWithURL(icon as CFURL, nil),
               let big = (0..<CGImageSourceGetCount(s)).compactMap({ CGImageSourceCreateImageAtIndex(s, $0, nil) }).max(by: { $0.width < $1.width })
@@ -276,14 +248,12 @@ enum SelfTest {
         return url
     }
 
-    /// The share of pixels that are near black.
     private static func darkShare(_ bytes: [UInt8]) -> Double {
         var dark = 0
         for i in stride(from: 0, to: bytes.count, by: 4) where bytes[i] < 80 && bytes[i + 1] < 80 && bytes[i + 2] < 80 { dark += 1 }
         return bytes.isEmpty ? 0 : Double(dark) / Double(bytes.count / 4)
     }
 
-    /// The file's pixels as sRGB RGBA bytes, top row first.
     private static func rgba(_ url: URL) throws -> [UInt8] {
         try rgba(Engine.loadImage(url))
     }

@@ -1,10 +1,5 @@
 import AppKit
 
-/// Watches for file drags anywhere on the Mac without any special permissions.
-/// A Finder drag writes the files to the system drag pasteboard; we watch its change count plus the
-/// global mouse and modifier state. While the mouse is up we look 8 times a second, which is cheap
-/// and lets the Mac rest; the moment it goes down we look 120 times a second, so the wheel appears
-/// within a frame of Shift going down.
 @MainActor
 final class DragWatcher: NSObject {
     var onShow: (([URL], Bool, NSPoint) -> Void)?
@@ -14,8 +9,8 @@ final class DragWatcher: NSObject {
     private let board = NSPasteboard(name: .drag)
     private var timer: Timer?
     private var mouseWasDown = false
-    private var countWhileUp = 0      // the drag pasteboard as it was before the mouse went down
-    private var countRead = 0         // the last change we read, so a text drag isn't re-read every tick
+    private var countWhileUp = 0
+    private var countRead = 0
     private var dragged: [URL]?
     private var showing = false
     private var toolsMode = false
@@ -42,8 +37,6 @@ final class DragWatcher: NSObject {
                 pace(fast: false)
             }
             mouseWasDown = false
-            // Only ever sampled with the button up, so it always predates the next drag, even when the slow
-            // tick notices the mouse-down an eighth of a second late.
             countWhileUp = board.changeCount
             return
         }

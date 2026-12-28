@@ -1,7 +1,5 @@
 import AppKit
 
-/// A quiet status pill at the bottom of the screen: working → done (click to reveal) or error.
-/// It rises from the bottom edge and leaves the same way.
 @MainActor
 final class HUD {
     enum State { case working, done, error, info }
@@ -60,7 +58,6 @@ final class HUD {
         subtitleField.lineBreakMode = .byTruncatingMiddle
         subtitleField.maximumNumberOfLines = 1
 
-        // Same glass as the wheel, lighter because the pill is smaller: a top sheen and a lit rim.
         let gloss = NSView(frame: material.bounds)
         gloss.wantsLayer = true
         let sheen = CAGradientLayer()
@@ -140,7 +137,6 @@ final class HUD {
             panel.orderFrontRegardless()
         }
         visible = true
-        // Animates from wherever it is now, so a re-show mid-exit simply turns around.
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.34
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
@@ -194,7 +190,6 @@ final class HUD {
     }
 }
 
-/// Takes every click on the HUD, even while Convmog isn't the active app.
 final class ClickCatcher: NSView {
     var onClick: (() -> Void)?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
