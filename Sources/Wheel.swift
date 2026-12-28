@@ -428,14 +428,17 @@ final class WheelView: NSView {
         return true
     }
 
-    private var dropTarget: Action? {
+    var dropTarget: Action? {
         if let aimed = aimedBeforeSwitch, CACurrentMediaTime() - aimed.at < Self.graceAfterSwitch { return aimed.action }
         if let i = hovered, actions.indices.contains(i) { return actions[i] }
         return nil
     }
 
     private func track(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let p = convert(sender.draggingLocation, from: nil)
+        track(at: convert(sender.draggingLocation, from: nil))
+    }
+
+    func track(at p: NSPoint) -> NSDragOperation {
         lastPoint = p
         if let a = aimedBeforeSwitch, hypot(p.x - a.point.x, p.y - a.point.y) > 8 { aimedBeforeSwitch = nil }
         setHovered(zone(at: p))

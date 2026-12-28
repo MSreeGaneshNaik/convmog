@@ -115,16 +115,10 @@ enum Engine {
             }
         }
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let p = CGImageSourceCopyPropertiesAtIndex(src, bestFrame(src, url), nil) as? [CFString: Any],
+              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
               let w = p[kCGImagePropertyPixelWidth] as? Int,
               let h = p[kCGImagePropertyPixelHeight] as? Int else { return nil }
         return (w, h)
-    }
-
-    static func bestFrame(_ src: CGImageSource, _ url: URL) -> Int {
-        guard ["ico", "icns"].contains(Catalog.ext(url)) else { return 0 }
-        let width = { (i: Int) in (CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any])?[kCGImagePropertyPixelWidth] as? Int ?? 0 }
-        return (0..<CGImageSourceGetCount(src)).max { width($0) < width($1) } ?? 0
     }
 
     static func loadImage(_ url: URL, maxPixel: Int? = nil) throws -> CGImage {
@@ -149,7 +143,7 @@ enum Engine {
         if let m = maxPixel ?? pixelSize(url).map({ max($0.0, $0.1) }) {
             opts[kCGImageSourceThumbnailMaxPixelSize] = m
         }
-        guard let image = CGImageSourceCreateThumbnailAtIndex(src, bestFrame(src, url), opts as CFDictionary) else {
+        guard let image = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
             throw ConvmogError("Can't decode \(url.lastPathComponent)")
         }
         return image
@@ -157,7 +151,7 @@ enum Engine {
 
     static func metadata(_ url: URL) -> [CFString: Any] {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              var p = CGImageSourceCopyPropertiesAtIndex(src, bestFrame(src, url), nil) as? [CFString: Any] else { return [:] }
+              var p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return [:] }
         p[kCGImagePropertyOrientation] = 1
         if var tiff = p[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
             tiff[kCGImagePropertyTIFFOrientation] = 1
@@ -218,7 +212,7 @@ enum Engine {
 
     static func sourceHasAlpha(_ url: URL) -> Bool {
         if let s = CGImageSourceCreateWithURL(url as CFURL, nil),
-           let p = CGImageSourceCopyPropertiesAtIndex(s, bestFrame(s, url), nil) as? [CFString: Any],
+           let p = CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any],
            let a = p[kCGImagePropertyHasAlpha] as? Bool { return a }
         guard let t = UTType(filenameExtension: Catalog.ext(url)) else { return true }
         return !(t.conforms(to: .jpeg) || t.conforms(to: .rawImage))
@@ -460,10 +454,11 @@ enum Engine {
         }
         guard maxX >= 0 else { return nil }
         let pad = k < 1 ? 1 : 0
-        let x0 = max(0, Int((CGFloat(minX) / k).rounded(.down)) - pad)
-        let y0 = max(0, Int((CGFloat(minY) / k).rounded(.down)) - pad)
-        let x1 = min(image.width, Int((CGFloat(maxX + 1) / k).rounded(.up)) + pad)
-        let y1 = min(image.height, Int((CGFloat(maxY + 1) / k).rounded(.up)) + pad)
+        let kx = CGFloat(w) / CGFloat(image.width), ky = CGFloat(h) / CGFloat(image.height)
+        let x0 = max(0, Int((CGFloat(minX) / kx).rounded(.down)) - pad)
+        let y0 = max(0, Int((CGFloat(minY) / ky).rounded(.down)) - pad)
+        let x1 = min(image.width, Int((CGFloat(maxX + 1) / kx).rounded(.up)) + pad)
+        let y1 = min(image.height, Int((CGFloat(maxY + 1) / ky).rounded(.up)) + pad)
         return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
 
@@ -886,10 +881,8 @@ enum Engine {
     }
 
     static func afconvert(_ src: URL, ext: String, suffix: String = "", args: [String]) throws -> URL {
-        var a = args
-        if let i = a.firstIndex(of: "aac"), let f = try? AVAudioFile(forReading: src), f.fileFormat.sampleRate > 48000 { a[i] = "aac@48000" }
         let out = output(src, ext: ext, suffix: suffix)
-        return try producing(out) { try run("/usr/bin/afconvert", a + [src.path, out.path]) }
+        return try producing(out) { try run("/usr/bin/afconvert", args + [src.path, out.path]) }
     }
 
 

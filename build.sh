@@ -106,8 +106,13 @@ if [ "$MODE" = "--install" ]; then
 fi
 if pgrep -x Convmog >/dev/null 2>&1; then
   pkill -x Convmog 2>/dev/null || true
+  for i in $(seq 1 2400); do
+    pgrep -x Convmog >/dev/null 2>&1 || break
+    [ "$i" = 4 ] && why "Convmog is finishing a conversion first, so nothing is lost. It quits when that's done."
+    sleep 0.5
+  done
+  pgrep -x Convmog >/dev/null 2>&1 && die "Convmog is still busy after 20 minutes. Run this again when it's done."
   ok "Quit the running Convmog so the new one can take its place"
-  sleep 0.3
 fi
 if [ "$MODE" = "--install" ]; then
   rm -rf /Applications/Convmog.app || die "Couldn't remove the old Convmog from /Applications."

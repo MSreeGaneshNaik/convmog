@@ -25,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastOutputs: [URL] = []
     private var queue: [(id: Int, title: String, subtitle: String)] = []
     private var nextID = 0
+    private var quitWhenDone = false
+    private var termSignal: DispatchSourceSignal?
 
     override init() {
         watcher = DragWatcher()
@@ -43,6 +45,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         watcher.start()
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
+        signal(SIGTERM, SIG_IGN)
+        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        term.setEventHandler { Task { @MainActor in NSApp.terminate(nil) } }
+        term.resume()
+        termSignal = term
 
         if !UserDefaults.standard.bool(forKey: "convmog.welcomed") {
             UserDefaults.standard.set(true, forKey: "convmog.welcomed")
@@ -89,9 +96,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let job = queue.first else { return .terminateNow }
+        quitWhenDone = true
+        hud.show(.working, title: "Finishing before quitting", subtitle: queue.count == 1 ? job.title : "\(queue.count) jobs left")
+        return .terminateLater
+    }
+
     private func finish(_ result: Result<[URL], Error>, before: Int64) {
         if !queue.isEmpty { queue.removeFirst() }
-        defer { showNextJob() }
+        defer {
+            if quitWhenDone && queue.isEmpty { NSApp.reply(toApplicationShouldTerminate: true) } else { showNextJob() }
+        }
         switch result {
         case .success(let outputs):
             lastOutputs = outputs

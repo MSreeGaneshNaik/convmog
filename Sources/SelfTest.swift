@@ -3,6 +3,7 @@ import ImageIO
 import PDFKit
 import AVFoundation
 
+@MainActor
 enum SelfTest {
     static func run() -> Bool {
         _ = NSApplication.shared
@@ -104,7 +105,9 @@ enum SelfTest {
             let icns = try Engine.convertImage(banner, uti: "com.apple.icns", ext: "icns"), icnsFits = try fitted(icns)
             check(frameCount(icns) == 7 && icnsFits, "an ICNS holds 7 sizes with the wide logo fitted (got \(frameCount(icns)) sizes, fitted \(icnsFits))")
             let fromIco = (try? Engine.convertImage(ico, uti: "public.png", ext: "png")).flatMap(Engine.pixelSize)
-            check(fromIco.map { $0 == (256, 256) } == true, "an ICO opens at its biggest size (got \(String(describing: fromIco)))")
+            let fromIcns = (try? Engine.convertImage(icns, uti: "public.png", ext: "png")).flatMap(Engine.pixelSize)
+            check(fromIco.map { $0 == (256, 256) } == true && fromIcns.map { $0 == (1024, 1024) } == true,
+                  "icons open at their biggest size (got \(String(describing: fromIco)), \(String(describing: fromIcns)))")
             let vectorLogo = try Engine.mergeToPDF([banner])
             check(Catalog.actions(for: [vectorLogo], tools: false).contains { $0.label == "ICO" }, "a one-page PDF is offered ICO")
             let pdfIcon = try Engine.makeIcon(vectorLogo, ext: "ico"), pdfFits = try fitted(pdfIcon)
@@ -116,6 +119,14 @@ enum SelfTest {
                 check(Catalog.kind(svg) == .image, "an SVG logo counts as a picture")
                 let svgIcon = try Engine.makeIcon(svg, ext: "ico"), svgFits = try fitted(svgIcon)
                 check(frameCount(svgIcon) == 7 && svgFits, "an SVG logo becomes a fitted ICO with 7 sizes (got \(frameCount(svgIcon)), fitted \(svgFits))")
+                let percent = dir.appendingPathComponent("percent.svg")
+                try "<svg xmlns='http://www.w3.org/2000/svg' width='100%' height='100%' viewBox='0 0 40 10'><rect width='40' height='10' fill='#f00'/></svg>"
+                    .write(to: percent, atomically: true, encoding: .utf8)
+                let shape = Engine.pixelSize(percent)
+                let flat = (try? Engine.convertImage(percent, uti: "public.png", ext: "png")).flatMap { try? rgba($0) } ?? []
+                let edge = (2 * 2048 + 1024) * 4
+                check(shape.map { $0 == (2048, 512) } == true && flat.count == 2048 * 512 * 4 && flat[edge] > 200 && flat[edge + 3] == 255,
+                      "an SVG sized in percent keeps its shape (got \(String(describing: shape)))")
             }
 
             let kinds = ["png": "public.png", "bmp": "com.microsoft.bmp", "tiff": "public.tiff", "gif": "com.compuserve.gif"]
@@ -146,6 +157,13 @@ enum SelfTest {
             let loaded = (try? Engine.loadDoc(accented))?.string ?? ""
             check(plain.contains("café — “hi”") && loaded.contains("café"),
                   "an HTML page without a charset is read as UTF-8 (got \"\(plain)\", \"\(loaded)\")")
+            let archive = dir.appendingPathComponent("saved.webarchive")
+            let page: [String: Any] = [
+                "WebResourceData": Data("<html><body><p>Saved page</p></body></html>".utf8), "WebResourceMIMEType": "text/html",
+                "WebResourceTextEncodingName": "UTF-8", "WebResourceURL": "https://example.com/", "WebResourceFrameName": "",
+            ]
+            try PropertyListSerialization.data(fromPropertyList: ["WebMainResource": page], format: .binary, options: 0).write(to: archive)
+            check(((try? Engine.loadDoc(archive))?.string ?? "").contains("Saved page"), "a web archive is read")
             let html = dir.appendingPathComponent("page.html")
             try "<html><body><img src='https://example.invalid/pixel.png'><h1>Hello page</h1></body></html>"
                 .write(to: html, atomically: true, encoding: .utf8)
@@ -203,6 +221,13 @@ enum SelfTest {
             let onInk = abs(found.minX - 1000) <= 4 && abs(found.minY - 100) <= 4 && abs(found.width - 500) <= 8 && abs(found.height - 50) <= 8
             check(onInk, "the trimmed edges of a big picture land on the ink (got \(found))")
 
+            let band = try makePNG(in: dir, "band.png", 8000, 7) { ctx in
+                ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 8000, height: 7))
+                ctx.setFillColor(CGColor(gray: 0, alpha: 1)); ctx.fill(CGRect(x: 1000, y: 0, width: 1000, height: 7))
+            }
+            let full = try Engine.contentRect(Engine.loadImage(band)) ?? .zero
+            check(full.minY == 0 && full.height == 7, "the trimmed edges keep ink touching the edge of a huge picture (got \(full))")
+
             let fitted = try Engine.pixelSize(Engine.resizeImage(sheet, fitting: 16, 9))
             check(fitted.map { $0 == (12, 9) } == true, "1080p fits both sides (got \(String(describing: fitted)))")
 
@@ -257,6 +282,35 @@ enum SelfTest {
             check(Catalog.kind(code) == .other && !Catalog.wantsFFmpeg([code]) && Catalog.kind(stream) == .video,
                   "TypeScript isn't mistaken for video, a transport stream is video")
 
+            if let strip = try Engine.canvas(2000, 30).makeImage(), let square = try Engine.canvas(400, 400).makeImage() {
+                let thin = CropView(frame: NSRect(x: 0, y: 0, width: 520, height: 7.8), image: strip, start: CGRect(x: 0, y: 0, width: 1, height: 1))
+                thin.mouseDown(with: mouse(.leftMouseDown, 2, 4))
+                thin.mouseDragged(with: mouse(.leftMouseDragged, 100, 4))
+                thin.mouseUp(with: mouse(.leftMouseUp, 100, 4))
+                check(abs(thin.area.minX - 100.0 / 520) < 0.01 && abs(thin.area.height - 1) < 0.01,
+                      "a crop area on a thin banner resizes and stays inside the picture (got \(thin.area))")
+                let small = CropView(frame: NSRect(x: 0, y: 0, width: 400, height: 400), image: square,
+                                     start: CGRect(x: 0.5, y: 0.5, width: 15.0 / 400, height: 15.0 / 400))
+                small.mouseDown(with: mouse(.leftMouseDown, 207.5, 192.5))
+                small.mouseDragged(with: mouse(.leftMouseDragged, 257.5, 242.5))
+                small.mouseUp(with: mouse(.leftMouseUp, 257.5, 242.5))
+                check(abs(small.area.minX - 0.625) < 0.01 && abs(small.area.width - 15.0 / 400) < 0.001,
+                      "a small crop area moves when dragged from its middle (got \(small.area))")
+            }
+
+            let wheel = WheelView(frame: NSRect(x: 0, y: 0, width: WheelView.size, height: WheelView.size))
+            let formats = [Catalog.format("JPG", "", { $0 }), Catalog.format("PNG", "", { $0 })]
+            let tools = [Catalog.tool("Crop", "crop", "", { $0 }), Catalog.tool("Flip", "arrow.left.and.right", "", { $0 })]
+            let mid = WheelView.size / 2
+            wheel.configure(urls: [pair], actions: tools, toolsMode: true, canSwitch: true)
+            _ = wheel.track(at: NSPoint(x: mid, y: mid + 120))
+            wheel.setActions(formats, toolsMode: false, canSwitch: true, animated: true)
+            check(wheel.dropTarget?.label == "Crop", "letting go of ⌥ just before the drop keeps the tool you aimed at")
+            _ = wheel.track(at: NSPoint(x: mid, y: mid - 120))
+            check(wheel.dropTarget?.label == "PNG", "moving after the switch drops on the wedge under the pointer (got \(wheel.dropTarget?.label ?? "none"))")
+            wheel.setActions(tools, toolsMode: true, canSwitch: true, animated: true)
+            check(wheel.dropTarget == nil, "pressing ⌥ doesn't keep the format you were on (got \(wheel.dropTarget?.label ?? "none"))")
+
             let pdf = try Engine.mergeToPDF([sheet])
             for degrees in [0, 90, 180, 270] {
                 let doc = try Engine.openPDF(pdf)
@@ -277,6 +331,11 @@ enum SelfTest {
         let svg = Catalog.svgReadable ? "SVG logos supported" : "SVG logos not readable on this macOS"
         print(failures.isEmpty ? "selftest: ok · \(svg)" : "selftest: FAILED\n  " + failures.joined(separator: "\n  "))
         return failures.isEmpty
+    }
+
+    private static func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: 0, windowNumber: 0,
+                           context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
     }
 
     private static func frameCount(_ url: URL) -> Int {
