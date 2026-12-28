@@ -34,6 +34,8 @@ enum Catalog {
     static let archives: Set<String> = ["zip", "tar", "tgz", "tbz", "txz", "7z", "rar"]
     static let readableImages = Set((CGImageSourceCopyTypeIdentifiers() as? [String]) ?? [])
     static let writableImages = Set((CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? [])
+    /// SVG logos are drawn by AppKit, on the macOS versions whose NSImage reads SVG.
+    static let svgReadable = NSImage.imageTypes.contains(UTType.svg.identifier)
 
     static func ext(_ url: URL) -> String { url.pathExtension.lowercased() }
 
@@ -64,6 +66,7 @@ enum Catalog {
         if anyAudio.contains(e) { return .audio }
         if docs.contains(e) { return .doc }
         if archives.contains(e) || url.lastPathComponent.lowercased().contains(".tar.") { return .archive }
+        if e == "svg" { return svgReadable ? .image : .other }
         if let t = UTType(filenameExtension: e), t.conforms(to: .image), readableImages.contains(t.identifier) { return .image }
         return .other
     }
@@ -111,17 +114,38 @@ enum Catalog {
         { urls in try gather(urls, name: \.lastPathComponent, f) }
     }
 
-    /// Runs `f` on every item, even after one fails, so one bad photo in a batch doesn't stop the rest.
-    /// A single item fails with its own error; a batch reports how far it got, keeping what was made.
+    /// Runs `f` on every item, four at a time, even after one fails, so one bad photo in a batch doesn't stop the rest.
+    /// A single item fails with its own error; a batch reports how far it got, keeping what was made, in order.
+    /// Never call it on the main thread with an `f` that uses Engine.onMain: the workers would wait on main forever.
     static func gather<T>(_ items: [T], name: (T) -> String, _ f: (T) throws -> URL) throws -> [URL] {
+        var results = [Result<URL, Error>?](repeating: nil, count: items.count)
+        let lanes = min(items.count, 4)   // not one per core: a big photo decodes to hundreds of MB
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: lanes) { lane in
+            for i in stride(from: lane, to: items.count, by: lanes) {
+                let result = Result { try f(items[i]) }
+                lock.lock()
+                results[i] = result
+                lock.unlock()
+            }
+        }
         var made: [URL] = []
         var first: (item: T, error: Error)?
-        for item in items {
-            do { made.append(try f(item)) } catch { if first == nil { first = (item, error) } }
+        for (i, result) in results.enumerated() {
+            switch result {
+            case .success(let url)?: made.append(url)
+            case .failure(let error)?: if first == nil { first = (items[i], error) }
+            case nil: break
+            }
         }
         guard let failed = first else { return made }
         if items.count == 1 { throw failed.error }
         throw PartialFailure(made: made, message: "\(made.count) of \(items.count) done · \(name(failed.item)): \(failed.error.localizedDescription)")
+    }
+
+    /// In a mixed batch, a file already in the target format is left as it is instead of being re-encoded into a copy.
+    static func unless(_ target: String, _ f: @escaping (URL) throws -> URL) -> (URL) throws -> URL {
+        { url in try canon(ext(url)) == canon(target) ? url : f(url) }
     }
 
     static func format(_ label: String, _ detail: String, _ run: @escaping ([URL]) throws -> [URL]) -> Action {
@@ -164,9 +188,9 @@ enum Catalog {
         var out: [Action] = []
         for t in imageTargets where !allAre(urls, t.ext) {
             if writableImages.contains(t.uti) {
-                out.append(format(t.label, t.detail, each { try Engine.convertImage($0, uti: t.uti, ext: t.ext) }))
+                out.append(format(t.label, t.detail, each(unless(t.ext) { try Engine.convertImage($0, uti: t.uti, ext: t.ext) })))
             } else if t.ext == "webp", Engine.ffmpeg != nil {
-                out.append(format(t.label, t.detail, each { try Engine.ff($0, ext: "webp") }))
+                out.append(format(t.label, t.detail, each(unless("webp") { try Engine.ff($0, ext: "webp") })))
             }
         }
         let many = urls.count > 1
@@ -194,13 +218,19 @@ enum Catalog {
     // MARK: PDF
 
     static func pdfConvert(_ urls: [URL]) -> [Action] {
-        [
+        var list = [
             format("PNG", "Pages", each { try Engine.pdfToImages($0, uti: "public.png", ext: "png") }),
             format("JPG", "Pages", each { try Engine.pdfToImages($0, uti: "public.jpeg", ext: "jpg") }),
             format("DOCX", "Word", each { try Engine.pdfToDoc($0, ext: "docx") }),
             format("RTF", "Rich text", each { try Engine.pdfToDoc($0, ext: "rtf") }),
             format("TXT", "Plain text", each(Engine.pdfToText)),
         ]
+        // A one-page PDF is usually a vector logo: offer icons drawn from it at every size.
+        if urls.allSatisfy({ CGPDFDocument($0 as CFURL)?.numberOfPages == 1 }) {
+            list.append(format("ICO", "Favicon", each { try Engine.makeIcon($0, ext: "ico") }))
+            list.append(format("ICNS", "Mac icon", each { try Engine.makeIcon($0, ext: "icns") }))
+        }
+        return list
     }
 
     static func pdfTools(_ urls: [URL]) -> [Action] {
@@ -226,7 +256,8 @@ enum Catalog {
         if native {
             let containers: [(String, String, AVFileType)] = [("MP4", "mp4", .mp4), ("MOV", "mov", .mov), ("M4V", "m4v", .m4v)]
             for (label, e, type) in containers where !allAre(urls, e) {
-                list.append(format(label, "Video", each { try Engine.exportVideo($0, preset: AVAssetExportPresetHighestQuality, type: type, ext: e) }))
+                // Passthrough rewraps the streams as they are; export() re-encodes only what can't be copied.
+                list.append(format(label, "Video", each(unless(e) { try Engine.exportVideo($0, preset: AVAssetExportPresetPassthrough, type: type, ext: e) })))
             }
             list.append(format("GIF", "8s loop", each(Engine.videoToGIF)))
             list.append(format("M4A", "Audio", each { try Engine.exportVideo($0, preset: AVAssetExportPresetAppleM4A, type: .m4a, ext: "m4a") }))
@@ -238,7 +269,7 @@ enum Catalog {
                 : [("MP4", "mp4", "Video"), ("MOV", "mov", "Video"), ("GIF", "gif", "8s loop"), ("MP3", "mp3", "Audio"),
                    ("M4A", "m4a", "Audio"), ("WAV", "wav", "Audio"), ("WEBM", "webm", "Web"), ("MKV", "mkv", "Video")]
             for (label, e, detail) in extra where !allAre(urls, e) {
-                list.append(format(label, detail, each { try Engine.ff($0, ext: e) }))
+                list.append(format(label, detail, each(unless(e) { try Engine.ff($0, ext: e) })))
             }
         }
         return list
@@ -286,7 +317,7 @@ enum Catalog {
                 ("FLAC", "flac", "Lossless", ["-f", "flac", "-d", "flac"]),
             ]
             for (label, e, detail, args) in targets where !allAre(urls, e) {
-                list.append(format(label, detail, each { try Engine.afconvert($0, ext: e, args: args) }))
+                list.append(format(label, detail, each(unless(e) { try Engine.afconvert($0, ext: e, args: args) })))
             }
         }
         if Engine.ffmpeg != nil {
@@ -295,7 +326,7 @@ enum Catalog {
                 : [("M4A", "m4a", "AAC"), ("MP3", "mp3", "Universal"), ("WAV", "wav", "Lossless"),
                    ("FLAC", "flac", "Lossless"), ("OGG", "ogg", "Vorbis"), ("OPUS", "opus", "Voice")]
             for (label, e, detail) in extra where !allAre(urls, e) {
-                list.append(format(label, detail, each { try Engine.ff($0, ext: e) }))
+                list.append(format(label, detail, each(unless(e) { try Engine.ff($0, ext: e) })))
             }
         }
         return list
@@ -333,7 +364,7 @@ enum Catalog {
         ]
         return targets
             .filter { !allAre(urls, $0.1) && !($0.1 == "txt" && plain) }
-            .map { t in format(t.0, t.2, each { try Engine.convertDoc($0, to: t.1) }) }
+            .map { t in format(t.0, t.2, each(unless(t.1) { try Engine.convertDoc($0, to: t.1) })) }
     }
 
     static func docTools(_ urls: [URL]) -> [Action] {

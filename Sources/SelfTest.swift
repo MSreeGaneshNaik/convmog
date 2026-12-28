@@ -2,10 +2,11 @@ import AppKit
 import ImageIO
 import PDFKit
 
-/// `Convmog --selftest` checks what a wrong drop would depend on: wedge maths, naming, file kinds.
-/// build.sh runs it after compiling and refuses to install if anything fails.
+/// `Convmog --selftest` checks what a wrong drop would depend on: wedge maths, naming, file kinds, and the real
+/// engine on real files. build.sh runs it after compiling and refuses to install if anything fails.
 enum SelfTest {
     static func run() -> Bool {
+        _ = NSApplication.shared   // printing a document to PDF needs AppKit set up
         var failures: [String] = []
         func check(_ ok: Bool, _ what: String) { if !ok { failures.append(what) } }
 
@@ -90,6 +91,83 @@ enum SelfTest {
                 .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }?[kCGImagePropertyOrientation] as? Int ?? 1
             check(Engine.pixelSize(straightened).map { $0 == (1, 2) } == true && tag == 1,
                   "a photo tagged as turned comes out upright with the tag reset (got \(String(describing: Engine.pixelSize(straightened))), tag \(tag))")
+            let shown = try Engine.cropPreview(sideways).size
+            check(shown == CGSize(width: 1, height: 2), "the crop window measures a turned photo upright (got \(shown))")
+
+            // A screenshot has an alpha channel with every pixel solid (sheet.png is drawn like that): Compress makes a JPG.
+            let solid = try Engine.loadImage(sheet)
+            check(Engine.sourceHasAlpha(sheet) && !Engine.isTransparent(solid), "a solid picture with an alpha channel isn't transparent")
+            check(try Engine.compressImage(sheet).pathExtension == "jpg", "Compress turns a solid screenshot-style PNG into a JPG")
+            let clearLogo = try makePNG(in: dir, "clear-logo.png", 40, 10) { ctx in
+                ctx.clear(CGRect(x: 0, y: 0, width: 40, height: 10))
+                ctx.setFillColor(red); ctx.fill(CGRect(x: 0, y: 3, width: 40, height: 4))
+            }
+            check(Engine.isTransparent(try Engine.loadImage(clearLogo)), "a logo on a clear background is transparent")
+
+            // Icons hold every size, and a wide logo fits inside them instead of being cut to its middle,
+            // whether it comes from a picture or from a vector (a one-page PDF, or an SVG where macOS reads SVG).
+            let banner = try makePNG(in: dir, "banner.png", 400, 100) { ctx in
+                ctx.setFillColor(red); ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 100))
+            }
+            let ico = try Engine.convertImage(banner, uti: "com.microsoft.ico", ext: "ico"), icoFits = try fitted(ico)
+            check(frameCount(ico) == 7 && icoFits, "an ICO holds 7 sizes with the wide logo fitted (got \(frameCount(ico)) sizes, fitted \(icoFits))")
+            let icns = try Engine.convertImage(banner, uti: "com.apple.icns", ext: "icns"), icnsFits = try fitted(icns)
+            check(frameCount(icns) == 7 && icnsFits, "an ICNS holds 7 sizes with the wide logo fitted (got \(frameCount(icns)) sizes, fitted \(icnsFits))")
+            let vectorLogo = try Engine.mergeToPDF([banner])
+            check(Catalog.actions(for: [vectorLogo], tools: false).contains { $0.label == "ICO" }, "a one-page PDF is offered ICO")
+            let pdfIcon = try Engine.makeIcon(vectorLogo, ext: "ico"), pdfFits = try fitted(pdfIcon)
+            check(frameCount(pdfIcon) == 7 && pdfFits, "a PDF logo becomes a fitted ICO with 7 sizes (got \(frameCount(pdfIcon)), fitted \(pdfFits))")
+            if Catalog.svgReadable {
+                let svg = dir.appendingPathComponent("mark.svg")
+                try "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='10'><rect width='40' height='10' fill='#f00'/></svg>"
+                    .write(to: svg, atomically: true, encoding: .utf8)
+                check(Catalog.kind(svg) == .image, "an SVG logo counts as a picture")
+                let svgIcon = try Engine.makeIcon(svg, ext: "ico"), svgFits = try fitted(svgIcon)
+                check(frameCount(svgIcon) == 7 && svgFits, "an SVG logo becomes a fitted ICO with 7 sizes (got \(frameCount(svgIcon)), fitted \(svgFits))")
+            }
+
+            // A batch runs four at a time: four files that would all become dup.jpg still get four names.
+            let kinds = ["png": "public.png", "bmp": "com.microsoft.bmp", "tiff": "public.tiff", "gif": "com.compuserve.gif"]
+            var twins: [URL] = []
+            for (e, uti) in kinds {
+                let u = dir.appendingPathComponent("dup.\(e)")
+                try Engine.writeImage(Engine.loadImage(pair), to: u, uti: uti)
+                twins.append(u)
+            }
+            let jpgs = try Catalog.each({ try Engine.convertImage($0, uti: "public.jpeg", ext: "jpg") })(twins)
+            check(Set(jpgs.map(\.path)).count == 4 && jpgs.allSatisfy { fm.fileExists(atPath: $0.path) },
+                  "a batch never gives two files the same name (got \(jpgs.map(\.lastPathComponent)))")
+
+            // A mixed batch going to JPG leaves the JPG in it alone instead of making a re-encoded copy.
+            if let toJPG = Catalog.actions(for: [pair, sideways], tools: false).first(where: { $0.label == "JPG" }), case .now(let job) = toJPG.work {
+                check(try job([pair, sideways]).contains(sideways), "a JPG in a batch going to JPG is left as it is")
+            } else {
+                failures.append("a PNG and a JPG together are offered JPG")
+            }
+
+            // Documents: Markdown to Word and to PDF keep the text; HTML is read without fetching its web images.
+            let md = dir.appendingPathComponent("notes.md")
+            try "# Shopping\n\n- **milk** and eggs\n".write(to: md, atomically: true, encoding: .utf8)
+            check(try Engine.loadDoc(Engine.convertDoc(md, to: "docx")).string.contains("milk"), "Markdown becomes a Word file with its text")
+            let printed = try Engine.openPDF(Engine.convertDoc(md, to: "pdf"))
+            check(printed.pageCount >= 1 && (printed.string ?? "").contains("Shopping"), "Markdown becomes a PDF with its text")
+            let html = dir.appendingPathComponent("page.html")
+            try "<html><body><img src='https://example.invalid/pixel.png'><h1>Hello page</h1></body></html>"
+                .write(to: html, atomically: true, encoding: .utf8)
+            check(try Engine.loadDoc(html).string.contains("Hello page"), "an HTML page is read")
+            check(try String(contentsOf: Engine.convertDoc(html, to: "txt"), encoding: .utf8).contains("Hello page"), "an HTML page converts with textutil")
+
+            // ZIP then Extract gives back the files, even one named like an option (zip's -m would delete the rest).
+            let box = dir.appendingPathComponent("box")
+            try fm.createDirectory(at: box, withIntermediateDirectories: true)
+            let alpha = box.appendingPathComponent("a.txt"), dash = box.appendingPathComponent("-m")
+            try "alpha".write(to: alpha, atomically: true, encoding: .utf8)
+            try "dash".write(to: dash, atomically: true, encoding: .utf8)
+            let opened = try Engine.extract(Engine.zip([alpha, dash]))
+            check(fm.fileExists(atPath: alpha.path) && fm.fileExists(atPath: dash.path), "zipping leaves the originals in place")
+            let back = (try? String(contentsOf: opened.appendingPathComponent("a.txt"), encoding: .utf8)) ?? ""
+            let backDash = (try? String(contentsOf: opened.appendingPathComponent("-m"), encoding: .utf8)) ?? ""
+            check(back == "alpha" && backDash == "dash", "ZIP then Extract gives back both files (got \"\(back)\", \"\(backDash)\")")
 
             // Pictures over 2000px are scanned smaller; the box found must still land on the ink.
             let wide = try makePNG(in: dir, "wide.png", 4000, 300) { ctx in
@@ -171,8 +249,22 @@ enum SelfTest {
             failures.append("engine check threw: \(error.localizedDescription)")
         }
 
-        print(failures.isEmpty ? "selftest: ok" : "selftest: FAILED\n  " + failures.joined(separator: "\n  "))
+        let svg = Catalog.svgReadable ? "SVG logos supported" : "SVG logos not readable on this macOS"
+        print(failures.isEmpty ? "selftest: ok · \(svg)" : "selftest: FAILED\n  " + failures.joined(separator: "\n  "))
         return failures.isEmpty
+    }
+
+    private static func frameCount(_ url: URL) -> Int {
+        CGImageSourceCreateWithURL(url as CFURL, nil).map(CGImageSourceGetCount) ?? 0
+    }
+
+    /// The icon's biggest size has clear rows at the top and solid red in the middle: the wide red logo was fitted, not cropped.
+    private static func fitted(_ icon: URL) throws -> Bool {
+        guard let s = CGImageSourceCreateWithURL(icon as CFURL, nil),
+              let big = (0..<CGImageSourceGetCount(s)).compactMap({ CGImageSourceCreateImageAtIndex(s, $0, nil) }).max(by: { $0.width < $1.width })
+        else { return false }
+        let px = try rgba(big), w = big.width, h = big.height
+        return px[(w / 2) * 4 + 3] == 0 && px[((h / 2) * w + w / 2) * 4] > 200
     }
 
     private static func makePNG(in dir: URL, _ name: String, _ w: Int, _ h: Int, _ paint: (CGContext) -> Void) throws -> URL {

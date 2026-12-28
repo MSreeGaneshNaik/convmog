@@ -28,19 +28,34 @@ enum Engine {
 
     // MARK: - Naming: results land next to the original and never overwrite anything
 
+    /// Names handed out but maybe not written yet. A batch runs four files at once, and photo.png and
+    /// photo.jpg both becoming photo.heic must not pick the same name.
+    private static var claimed = Set<String>()
+    private static let claimLock = NSLock()
+
     static func unique(_ dir: URL, _ base: String, _ ext: String?) -> URL {
         func make(_ name: String) -> URL {
             let u = dir.appendingPathComponent(name)
             if let e = ext { return u.appendingPathExtension(e) }
             return u
         }
+        claimLock.lock()
+        defer { claimLock.unlock() }
         var url = make(base)
         var n = 2
-        while FileManager.default.fileExists(atPath: url.path) {
+        while FileManager.default.fileExists(atPath: url.path) || claimed.contains(url.path) {
             url = make("\(base) \(n)")
             n += 1
         }
+        claimed.insert(url.path)
         return url
+    }
+
+    /// After a job the files are on disk (or cleaned up), so the disk alone decides names again.
+    static func forgetClaims() {
+        claimLock.lock()
+        claimed.removeAll()
+        claimLock.unlock()
     }
 
     static func output(_ src: URL, ext: String, suffix: String = "") -> URL {
@@ -101,6 +116,12 @@ enum Engine {
     // MARK: - Images (ImageIO)
 
     static func pixelSize(_ url: URL) -> (Int, Int)? {
+        if Catalog.ext(url) == "svg" {
+            return svgSize(url).map { s -> (Int, Int) in
+                let k = CGFloat(svgSide) / max(s.width, s.height)
+                return (max(1, Int((s.width * k).rounded())), max(1, Int((s.height * k).rounded())))
+            }
+        }
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
               let w = p[kCGImagePropertyPixelWidth] as? Int,
@@ -110,6 +131,16 @@ enum Engine {
 
     /// Decodes upright (EXIF orientation applied), optionally downscaled with high quality.
     static func loadImage(_ url: URL, maxPixel: Int? = nil) throws -> CGImage {
+        if Catalog.ext(url) == "svg" {
+            guard let size = pixelSize(url) else { throw ConvmogError("Can't read \(url.lastPathComponent)") }
+            let k = min(1, CGFloat(maxPixel ?? svgSide) / CGFloat(max(size.0, size.1)))
+            let w = max(1, Int((CGFloat(size.0) * k).rounded())), h = max(1, Int((CGFloat(size.1) * k).rounded()))
+            let ctx = try canvas(w, h)
+            ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+            try drawVector(url, in: ctx, fitting: CGRect(x: 0, y: 0, width: w, height: h))
+            guard let image = ctx.makeImage() else { throw ConvmogError("Can't draw \(url.lastPathComponent)") }
+            return image
+        }
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             throw ConvmogError("Can't read \(url.lastPathComponent)")
         }
@@ -174,6 +205,24 @@ enum Engine {
         }
     }
 
+    /// Whether any pixel is actually see-through. The alpha channel alone says nothing: every macOS
+    /// screenshot has one, with every pixel solid. Looked at on a copy at most 256px wide.
+    static func isTransparent(_ image: CGImage) -> Bool {
+        guard hasAlpha(image) else { return false }
+        let k = min(1, 256 / CGFloat(max(image.width, image.height)))
+        let w = max(1, Int(CGFloat(image.width) * k)), h = max(1, Int(CGFloat(image.height) * k))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = ctx.data else { return true }
+        let r = CGRect(x: 0, y: 0, width: w, height: h)
+        ctx.clear(r)
+        ctx.draw(image, in: r)
+        let px = data.bindMemory(to: UInt8.self, capacity: w * h * 4)
+        for i in stride(from: 3, to: w * h * 4, by: 4) where px[i] < 250 { return true }
+        return false
+    }
+
     /// Whether the file itself has transparency. JPEG and camera RAW never do; anything unknown counts as yes,
     /// so transparency is never thrown away. A canvas or a filter adds an alpha channel even to a RAW photo,
     /// so format choices look here, not at the processed pixels.
@@ -189,7 +238,9 @@ enum Engine {
     static func refuseAnimated(_ src: URL) throws {
         guard Catalog.ext(src) == "gif", let s = CGImageSourceCreateWithURL(src as CFURL, nil),
               CGImageSourceGetCount(s) > 1 else { return }
-        throw ConvmogError("Animated GIFs aren't supported by this tool — try WEBP, which keeps the animation")
+        // Only ffmpeg's WEBP keeps the frames, and its wedge is there only when ffmpeg is installed.
+        let webp = Engine.ffmpeg != nil && !Catalog.writableImages.contains("org.webmproject.webp")
+        throw ConvmogError("Animated GIFs aren't supported by this tool" + (webp ? " — try WEBP, which keeps the animation" : ""))
     }
 
     static func flatten(_ image: CGImage) throws -> CGImage {
@@ -202,23 +253,116 @@ enum Engine {
         return out
     }
 
-    static func squared(_ image: CGImage, side: Int? = nil) throws -> CGImage {
+    static func squared(_ image: CGImage) throws -> CGImage {
         let s = min(image.width, image.height)
         guard let crop = image.cropping(to: CGRect(x: (image.width - s) / 2, y: (image.height - s) / 2, width: s, height: s)) else {
             throw ConvmogError("Couldn't crop the image")
         }
-        guard let side = side else { return crop }
-        let ctx = try canvas(side, side, like: crop)
-        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: side, height: side))
-        guard let out = ctx.makeImage() else { throw ConvmogError("Couldn't resize the image") }
-        return out
+        return crop
+    }
+
+    /// `size` scaled to fit inside `box`, centred, keeping its shape.
+    static func fit(_ size: CGSize, in box: CGRect) -> CGRect {
+        let k = min(box.width / size.width, box.height / size.height)
+        let w = size.width * k, h = size.height * k
+        return CGRect(x: box.midX - w / 2, y: box.midY - h / 2, width: w, height: h)
+    }
+
+    // MARK: Vector logos (SVG, or a one-page PDF): drawn fresh at every size, so even a 1024px icon is sharp.
+
+    /// shortcut: the image tools see an SVG as a picture this many pixels on its long side; icons draw from the vector itself.
+    static let svgSide = 2048
+
+    static func svgSize(_ url: URL) -> CGSize? {
+        guard let svg = NSImage(contentsOf: url), svg.size.width > 0, svg.size.height > 0 else { return nil }
+        return svg.size
+    }
+
+    static func isVector(_ url: URL) -> Bool { ["svg", "pdf"].contains(Catalog.ext(url)) }
+
+    /// Draws an SVG, or a PDF's first page as it's shown, to fit `box` in `ctx` (y up).
+    static func drawVector(_ src: URL, in ctx: CGContext, fitting box: CGRect) throws {
+        if Catalog.ext(src) == "pdf" {
+            guard let page = try openPDF(src).page(at: 0) else { throw ConvmogError("That PDF has no pages") }
+            let b = page.bounds(for: .cropBox), turned = abs(page.rotation) % 180 == 90
+            let r = fit(turned ? CGSize(width: b.height, height: b.width) : b.size, in: box)
+            ctx.saveGState()
+            ctx.translateBy(x: r.minX, y: r.minY)
+            ctx.scaleBy(x: r.width / (turned ? b.height : b.width), y: r.height / (turned ? b.width : b.height))
+            page.draw(with: .cropBox, to: ctx)
+            ctx.restoreGState()
+            return
+        }
+        guard let svg = NSImage(contentsOf: src), svg.size.width > 0, svg.size.height > 0 else {
+            throw ConvmogError("Can't read \(src.lastPathComponent)")
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        svg.draw(in: fit(svg.size, in: box))
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// ICO and ICNS with every size Windows and macOS ask for. Each is drawn from the source, fitted on a
+    /// transparent square, so a wide logo keeps its ends instead of being cut to its middle.
+    static func makeIcon(_ src: URL, ext: String) throws -> URL {
+        let sides = ext == "ico" ? [16, 24, 32, 48, 64, 128, 256] : [16, 32, 64, 128, 256, 512, 1024]
+        let picture: CGImage? = try isVector(src) ? nil : loadImage(src)
+        var pngs: [(side: Int, png: Data)] = []
+        for side in sides {
+            let box = CGRect(x: 0, y: 0, width: side, height: side)
+            let ctx = try canvas(side, side)
+            ctx.clear(box)
+            if let p = picture {
+                ctx.draw(p, in: fit(CGSize(width: p.width, height: p.height), in: box))
+            } else {
+                try drawVector(src, in: ctx, fitting: box)
+            }
+            let data = NSMutableData()
+            guard let image = ctx.makeImage(),
+                  let dest = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else {
+                throw ConvmogError("Couldn't draw the \(side)px icon")
+            }
+            CGImageDestinationAddImage(dest, image, nil)
+            guard CGImageDestinationFinalize(dest) else { throw ConvmogError("Couldn't encode the \(side)px icon") }
+            pngs.append((side, data as Data))
+        }
+        let out = output(src, ext: ext)
+        return try producing(out) { try iconFile(pngs, ext: ext).write(to: out) }
+    }
+
+    /// An ICO or ICNS file: a short header and a list of PNGs. Written by hand because ImageIO puts only one size in an ICO.
+    static func iconFile(_ pngs: [(side: Int, png: Data)], ext: String) -> Data {
+        var d = Data()
+        func le16(_ v: Int) { d.append(contentsOf: [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF)]) }
+        func le32(_ v: Int) { le16(v & 0xFFFF); le16(v >> 16) }
+        func be32(_ v: Int) { d.append(contentsOf: [24, 16, 8, 0].map { UInt8(v >> $0 & 0xFF) }) }
+        if ext == "ico" {
+            le16(0); le16(1); le16(pngs.count)
+            var offset = 6 + 16 * pngs.count
+            for p in pngs {
+                d.append(contentsOf: [UInt8(p.side & 0xFF), UInt8(p.side & 0xFF), 0, 0])   // 256 is written as 0
+                le16(1); le16(32); le32(p.png.count); le32(offset)
+                offset += p.png.count
+            }
+            pngs.forEach { d.append($0.png) }
+        } else {
+            let types = [16: "icp4", 32: "icp5", 64: "icp6", 128: "ic07", 256: "ic08", 512: "ic09", 1024: "ic10"]
+            d.append(contentsOf: Array("icns".utf8))
+            be32(8 + pngs.reduce(0) { $0 + 8 + $1.png.count })
+            for p in pngs {
+                d.append(contentsOf: Array((types[p.side] ?? "ic10").utf8))
+                be32(8 + p.png.count)
+                d.append(p.png)
+            }
+        }
+        return d
     }
 
     /// Saves in the source's own format when this Mac can write it, otherwise PNG (alpha) or JPG.
     static func saveSame(_ image: CGImage, like src: URL, suffix: String, quality: Double = 0.9, keepMeta: Bool = true) throws -> URL {
         try refuseAnimated(src)
         let e = Catalog.ext(src)
-        let alpha = hasAlpha(image) && sourceHasAlpha(src)
+        let alpha = sourceHasAlpha(src) && isTransparent(image)
         var uti = "public.jpeg", ext = "jpg"
         if let t = UTType(filenameExtension: e), Catalog.writableImages.contains(t.identifier), !["ico", "icns", "gif"].contains(e) {
             uti = t.identifier
@@ -235,12 +379,11 @@ enum Engine {
     }
 
     static func convertImage(_ src: URL, uti: String, ext: String) throws -> URL {
+        if ext == "ico" || ext == "icns" { return try makeIcon(src, ext: ext) }
         var image = try loadImage(src)
-        if ext == "ico" { image = try squared(image, side: 256) }
-        if ext == "icns" { image = try squared(image, side: 512) }
         if ext == "jpg" || ext == "bmp", hasAlpha(image) { image = try flatten(image) }
         let lossy = ["jpg", "heic", "webp"].contains(ext)
-        let keepMeta = !["ico", "icns", "gif", "bmp"].contains(ext)
+        let keepMeta = !["gif", "bmp"].contains(ext)
         let final = image
         let out = output(src, ext: ext)
         return try producing(out) {
@@ -251,8 +394,8 @@ enum Engine {
     static func compressImage(_ src: URL) throws -> URL {
         try refuseAnimated(src)
         let image = try loadImage(src)
-        let alpha = hasAlpha(image) && sourceHasAlpha(src)
-        // Transparent art keeps its alpha in HEIC; everything else becomes a lean JPG (or stays HEIC).
+        let alpha = sourceHasAlpha(src) && isTransparent(image)
+        // Transparent art keeps its alpha in HEIC; everything else, screenshots included, becomes a lean JPG (or stays HEIC).
         if alpha, Catalog.writableImages.contains("public.heic") {
             let out = output(src, ext: "heic", suffix: "-small")
             return try producing(out) { try writeImage(image, to: out, uti: "public.heic", quality: 0.6, props: metadata(src)) }
@@ -365,7 +508,10 @@ enum Engine {
         default:
             try refuseAnimated(src)
             image = try loadImage(src, maxPixel: 1600)
-            let full = pixelSize(src) ?? (image.width, image.height)
+            // The stored size comes before the "turned" tag (a portrait iPhone photo is stored landscape),
+            // so it's matched to the upright preview.
+            let stored = pixelSize(src) ?? (image.width, image.height)
+            let full = (stored.0 >= stored.1) == (image.width >= image.height) ? stored : (stored.1, stored.0)
             size = CGSize(width: full.0, height: full.1)
             unit = "px"
         }
@@ -431,13 +577,16 @@ enum Engine {
         }
     }
 
+    /// One Core Image context for every photo: making one is slow, and it's safe to share between threads.
+    static let ciContext = CIContext()
+
     static func monoImage(_ src: URL) throws -> URL {
         let image = try loadImage(src)
         let input = CIImage(cgImage: image)
         guard let filter = CIFilter(name: "CIPhotoEffectMono") else { throw ConvmogError("Mono filter unavailable") }
         filter.setValue(input, forKey: kCIInputImageKey)
         guard let result = filter.outputImage,
-              let out = CIContext().createCGImage(result, from: input.extent) else {
+              let out = ciContext.createCGImage(result, from: input.extent) else {
             throw ConvmogError("Couldn't process the image")
         }
         return try saveSame(out, like: src, suffix: "-mono")
@@ -632,6 +781,10 @@ enum Engine {
         done.wait()
         guard session.status == .completed else {
             try? FileManager.default.removeItem(at: out)
+            // Some streams can't be copied as they are into the new container (ProRes into MP4): re-encode them.
+            if preset == AVAssetExportPresetPassthrough {
+                return try export(asset, preset: AVAssetExportPresetHighestQuality, to: out, type: type, clean: clean, range: range)
+            }
             throw ConvmogError(session.error?.localizedDescription ?? "Export failed")
         }
     }
@@ -823,7 +976,8 @@ enum Engine {
             let text = try loadDoc(src)
             return try producing(out) { try writeAttributed(text, to: out, ext: ext) }
         }
-        return try producing(out) { try run("/usr/bin/textutil", ["-convert", ext, "-output", out.path, src.path]) }
+        // -noload: an HTML file's linked images and stylesheets are not fetched from the web.
+        return try producing(out) { try run("/usr/bin/textutil", ["-noload", "-convert", ext, "-output", out.path, src.path]) }
     }
 
     static func mergeDocs(_ urls: [URL]) throws -> URL {
@@ -837,11 +991,20 @@ enum Engine {
     }
 
     static func loadDoc(_ src: URL) throws -> NSAttributedString {
-        if Catalog.canon(Catalog.ext(src)) == "md" {
+        switch Catalog.canon(Catalog.ext(src)) {
+        case "md":
             let text = try String(contentsOf: src, encoding: .utf8)
             return try onMain { markdown(text) }
+        case "html":
+            // Apple's HTML reader fetches the images and stylesheets a page links to, and waits for them on the
+            // main thread. textutil -noload reads the page in its own process without touching the network.
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent("convmog-\(UUID().uuidString).rtf")
+            defer { try? FileManager.default.removeItem(at: temp) }
+            try run("/usr/bin/textutil", ["-noload", "-convert", "rtf", "-output", temp.path, src.path])
+            return try onMain { try NSAttributedString(url: temp, options: [:], documentAttributes: nil) }
+        default:
+            return try onMain { try NSAttributedString(url: src, options: [:], documentAttributes: nil) }
         }
-        return try onMain { try NSAttributedString(url: src, options: [:], documentAttributes: nil) }
     }
 
     static func writeAttributed(_ text: NSAttributedString, to out: URL, ext: String) throws {
@@ -958,7 +1121,8 @@ enum Engine {
         let dir = urls[0].deletingLastPathComponent()
         let together = urls.allSatisfy { $0.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL }
         let out = unique(dir, "Archive", "zip")
-        let items = together ? urls.map(\.lastPathComponent) : urls.map(\.path)
+        // "./" so a file named like an option (-m would delete the files after zipping them) stays a file name.
+        let items = together ? urls.map { "./" + $0.lastPathComponent } : urls.map(\.path)
         let flags = ["-r", "-q", "-y"] + (together ? [] : ["-j"])   // -j: no Users/<name>/… paths inside
         return try producing(out) {
             try run("/usr/bin/zip", flags + [out.path] + items + ["-x", "*.DS_Store"], cwd: dir)

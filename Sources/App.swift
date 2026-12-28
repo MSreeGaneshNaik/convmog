@@ -43,6 +43,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         wheel.onPick = { [weak self] action, urls in self?.run(action, on: urls) }
         hud.onClick = { [weak self] in self?.revealLast() }
         watcher.start()
+        // Finder's right-click "Convert with Convmog" (Info.plist NSServices) lands in convertFiles below.
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
 
         if !UserDefaults.standard.bool(forKey: "convmog.welcomed") {
             UserDefaults.standard.set(true, forKey: "convmog.welcomed")
@@ -78,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let before = Self.bytes(urls)
         work.async {
             let result = Result { try job(urls) }
+            Engine.forgetClaims()
             Task { @MainActor in self.finish(result, before: before) }
         }
     }
@@ -139,6 +143,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.activateFileViewerSelecting(lastOutputs)
     }
 
+    // MARK: Finder right-click: the same actions as the wheel, as a menu you can also drive with the keyboard
+
+    private var menuChoice: (urls: [URL], actions: [Action]) = ([], [])
+
+    @objc func convertFiles(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>?) {
+        let urls = (pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        let convert = Catalog.actions(for: urls, tools: false), tools = Catalog.actions(for: urls, tools: true)
+        guard !convert.isEmpty || !tools.isEmpty else { return }
+        menuChoice = (urls, convert + tools)
+        let menu = NSMenu()
+        for (i, a) in menuChoice.actions.enumerated() {
+            if i == convert.count, i > 0 { menu.addItem(.separator()) }
+            let title = a.symbol == nil ? "\(a.label) — \(a.detail)" : a.label
+            let item = NSMenuItem(title: title, action: #selector(pickFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = i
+            item.image = a.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+            menu.addItem(item)
+        }
+        NSApp.activate(ignoringOtherApps: true)   // so the menu takes the arrow keys and Return
+        _ = menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    @objc private func pickFromMenu(_ item: NSMenuItem) {
+        guard menuChoice.actions.indices.contains(item.tag) else { return }
+        run(menuChoice.actions[item.tag], on: menuChoice.urls)
+    }
+
+    // MARK: Updates: GitHub is asked only when you choose Check for Updates; nothing runs on its own
+
+    static let installLine = "curl -fsSL https://raw.githubusercontent.com/MSreeGaneshNaik/convmog/main/install.sh | bash"
+
+    @objc private func checkForUpdates() {
+        hud.show(.working, title: "Checking for updates", subtitle: "github.com/MSreeGaneshNaik/convmog")
+        var request = URLRequest(url: URL(string: "https://api.github.com/repos/MSreeGaneshNaik/convmog/commits/main")!, timeoutInterval: 15)
+        request.setValue("application/vnd.github.sha", forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            let ok = (response as? HTTPURLResponse)?.statusCode == 200
+            let latest = ok ? data.map { String(decoding: $0, as: UTF8.self) } : nil
+            Task { @MainActor in self.showUpdate(latest) }
+        }.resume()
+    }
+
+    private func showUpdate(_ latest: String?) {
+        guard let latest = latest, latest.count == 40 else {
+            return hud.show(.error, title: "Couldn't reach GitHub", subtitle: "Check your connection and try again")
+        }
+        let mine = Bundle.main.object(forInfoDictionaryKey: "ConvmogCommit") as? String ?? ""
+        if mine == latest { return hud.show(.info, title: "Convmog is up to date", subtitle: "Version \(latest.prefix(7))") }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Self.installLine, forType: .string)
+        hud.show(.info, title: "Update available: \(latest.prefix(7))", subtitle: "Install line copied — paste it into Terminal")
+    }
+
     // MARK: Menu bar
 
     private func buildStatusItem() {
@@ -178,6 +236,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
 
+        let update = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        update.target = self
+        menu.addItem(update)
+
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Convmog", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
@@ -194,13 +256,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleLogin() {
+        let service = SMAppService.mainApp
+        // Switched off in System Settings: macOS lets only the person switch it back on, there.
+        if service.status == .requiresApproval { return SMAppService.openSystemSettingsLoginItems() }
         do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
+            if service.status == .enabled {
+                try service.unregister()
             } else {
-                try SMAppService.mainApp.register()
+                try service.register()
             }
         } catch {
+            if service.status == .requiresApproval { return SMAppService.openSystemSettingsLoginItems() }
             hud.show(.error, title: "Couldn't change login setting", subtitle: error.localizedDescription)
         }
     }

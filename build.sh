@@ -86,14 +86,17 @@ ok "Version ${version:0:7}"
 
 step "Signing it for this Mac"
 why "A local signature, so macOS lets an app you built yourself run."
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
-ok "Signed"
+if codesign --force --deep --sign - "$APP" >/dev/null 2>&1; then
+  ok "Signed"
+else
+  why "Signing didn't work, so macOS may ask for folder access again."
+fi
 
 step "Running the self-test"
-why "It checks the wheel maths, file naming, and real Flip and Crop runs before anything is installed."
+why "It runs the real engine on real files (images, PDFs, documents, ZIP, icons) before anything is installed."
 result="$("$APP/Contents/MacOS/Convmog" --selftest 2>&1)" \
   || { printf '%s\n' "$result" >&2; die "Self-test failed, so this build was not installed. Your current Convmog is untouched."; }
-ok "All checks passed"
+ok "All checks passed${result#selftest: ok}"
 [ "$MODE" = "--check" ] && { ok "Built ${APP}"; exit 0; }
 
 if [ "$MODE" = "--install" ]; then

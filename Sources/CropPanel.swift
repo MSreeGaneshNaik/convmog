@@ -20,9 +20,13 @@ final class CropPanel: NSObject {
     private var anchor = NSPoint.zero
     private var picked: (@MainActor ([Pick]) -> Void)?
     private var failed: (@MainActor (Error) -> Void)?
+    private var session = 0   // a preview that arrives after a new Crop started belongs to the old one
 
     func choose(_ urls: [URL], picked: @escaping @MainActor ([Pick]) -> Void, failed: @escaping @MainActor (Error) -> Void) {
         hidePanel()
+        // A crop still asking hands over what was already picked, so starting another never loses it.
+        if !picks.isEmpty { self.picked?(picks) }
+        session += 1
         pending = urls
         picks = []
         total = urls.count
@@ -35,10 +39,12 @@ final class CropPanel: NSObject {
     private func next() {
         guard !pending.isEmpty else { return finish() }
         let url = pending.removeFirst()
+        let s = session
         // Previews of big photos and Word documents take a moment; build them off the main thread.
         DispatchQueue.global(qos: .userInitiated).async {
             let preview = Result { try Engine.cropPreview(url) }
             Task { @MainActor in
+                guard s == self.session else { return }
                 switch preview {
                 case .success(let p): self.show(url, p)
                 case .failure(let error):

@@ -30,7 +30,7 @@ Convmog needs macOS 13 or later and Apple's Command Line Tools. If they're missi
 
 ### Update
 
-Run the same line again. It compares the version you have with the latest on GitHub: if they match it says **Convmog is up to date** and stops; if not, it downloads, rebuilds and replaces the app in place, keeping your settings. The menu bar menu shows which version you're on. To rebuild even when you're up to date, put `CONVMOG_FORCE=1` in front of `bash`: `curl -fsSL … | CONVMOG_FORCE=1 bash`.
+Run the same line again. It compares the version you have with the latest on GitHub: if they match it says **Convmog is up to date** and stops; if not, it downloads, rebuilds and replaces the app in place, keeping your settings. The menu bar menu shows which version you're on, and **Check for Updates…** in it asks GitHub for you: if there's a newer version, the install line is copied, ready to paste into Terminal. To rebuild even when you're up to date, put `CONVMOG_FORCE=1` in front of `bash`: `curl -fsSL … | CONVMOG_FORCE=1 bash`.
 
 ## How it works
 
@@ -42,6 +42,9 @@ Run the same line again. It compares the version you have with the latest on Git
 | Let go on a wedge | The result is saved beside the original and a pill shows the size before and after |
 | Let go anywhere else | Nothing happens — it was an ordinary drag |
 | Click the pill | Finder opens with the new file selected |
+| Right-click files in Finder → **Convert with Convmog** | The same choices as a menu, which also works with the arrow keys and Return |
+
+**Convert with Convmog** sits under Quick Actions or Services in Finder's right-click menu. To give it a keyboard shortcut, open System Settings → Keyboard → Keyboard Shortcuts → Services.
 
 <p align="center">
   <picture>
@@ -54,8 +57,8 @@ Run the same line again. It compares the version you have with the latest on Git
 
 | Drag | <kbd>⇧</kbd> Formats | <kbd>⇧</kbd> <kbd>⌥</kbd> Tools |
 |---|---|---|
-| **Images** — HEIC, PNG, JPG, RAW, PSD, WebP, TIFF… | JPG, PNG, HEIC, TIFF, GIF, BMP, ICO, ICNS, PDF | Compress, Half size, 1080p, Crop, Square, Rotate, Flip, Mono, No EXIF, ZIP |
-| **PDF** | PNG pages, JPG pages, DOCX, RTF, TXT | Compress, Merge, Crop, Split, Rotate, OCR, Cover, Clean, ZIP |
+| **Images** — HEIC, PNG, JPG, RAW, PSD, WebP, TIFF, SVG… | JPG, PNG, HEIC, TIFF, GIF, BMP, ICO, ICNS, PDF | Compress, Half size, 1080p, Crop, Square, Rotate, Flip, Mono, No EXIF, ZIP |
+| **PDF** | PNG pages, JPG pages, DOCX, RTF, TXT, and ICO, ICNS for a one-page PDF | Compress, Merge, Crop, Split, Rotate, OCR, Cover, Clean, ZIP |
 | **Video** — MP4, MOV, M4V | MP4, MOV, M4V, GIF, M4A, WAV | 720p, HEVC, 540p, Mute, Frame, Clean, Join, ZIP |
 | **Audio** — MP3, M4A, WAV, AIFF, FLAC | M4A, WAV, AIFF, FLAC | Compress, Mono, Ringtone, Join, ZIP |
 | **Documents** — DOCX, RTF, HTML, ODT, TXT, Markdown | PDF, DOCX, TXT, RTF, HTML, ODT, DOC | Merge, Crop (to a PDF), ZIP |
@@ -63,11 +66,11 @@ Run the same line again. It compares the version you have with the latest on Git
 | **Several images and PDFs together** | — | Merge into one PDF, ZIP |
 | **Anything else, including folders** | — | ZIP |
 
-Drag several files of the same kind and the action runs on each one; Merge and Join combine them in the order you dragged them. **Crop** opens a small window beside the wheel with your picture, the empty edges already trimmed as a starting point. Drag the corners or edges to resize, drag inside to move it, or drag anywhere else for a new area; press **Done** (or Return) to crop, Esc to leave the file alone. A PDF gets the same area on every page; a document is laid out as a PDF first.
+Drag several files of the same kind and the action runs on each one, four at a time; a file already in the format you picked is left as it is. Merge and Join combine files in the order you dragged them. **ICO** and **ICNS** hold every size Windows and macOS use, and a wide logo is fitted inside the square instead of cut to its middle. Drag a vector logo, an SVG or a one-page PDF, and each size is drawn from the vector, so even the 1024px icon is sharp. SVG works on the macOS versions that can read SVG files; the self-test says whether yours can. **Crop** opens a small window beside the wheel with your picture, the empty edges already trimmed as a starting point. Drag the corners or edges to resize, drag inside to move it, or drag anywhere else for a new area; press **Done** (or Return) to crop, Esc to leave the file alone. A PDF gets the same area on every page; a document is laid out as a PDF first.
 
 ## Private by design
 
-Every conversion runs on your Mac with frameworks Apple ships — ImageIO, PDFKit, AVFoundation and Core Image — plus the built-in `afconvert`, `textutil`, `ditto`, `zip` and `tar`. Convmog contains no network code. It never overwrites anything: if `photo.heic` exists, you get `photo 2.heic`.
+Every conversion runs on your Mac with frameworks Apple ships — ImageIO, PDFKit, AVFoundation and Core Image — plus the built-in `afconvert`, `textutil`, `ditto`, `zip` and `tar`. Your files are never uploaded. Convmog's only network request is the update check, and it runs only when you choose **Check for Updates…**. HTML files are converted without loading the web images and stylesheets they link to. It never overwrites anything: if `photo.heic` exists, you get `photo 2.heic`.
 
 ## More formats with ffmpeg
 
@@ -94,7 +97,7 @@ cd convmog
 ./build.sh --check     # build and self-test only, as CI does on every push
 ```
 
-There is no Xcode project — just `swiftc` and about 3,100 lines of Swift.
+There is no Xcode project — just `swiftc` and about 3,400 lines of Swift.
 
 | File | What it does |
 |---|---|
@@ -105,7 +108,7 @@ There is no Xcode project — just `swiftc` and about 3,100 lines of Swift.
 | [`Sources/Catalog.swift`](Sources/Catalog.swift) | Which wedges each kind of file gets |
 | [`Sources/Engine.swift`](Sources/Engine.swift) | Every conversion and tool |
 | [`Sources/CropPanel.swift`](Sources/CropPanel.swift) | The crop window: the picture, the area you drag, Done and Cancel |
-| [`Sources/SelfTest.swift`](Sources/SelfTest.swift) | Runs the real engine on real test files (Flip, Rotate, Crop, orientation, batches, PDF pages at every rotation…); `build.sh` runs it and won't install a build that fails |
+| [`Sources/SelfTest.swift`](Sources/SelfTest.swift) | Runs the real engine on real test files (Flip, Rotate, Crop, orientation, batches, PDF pages at every rotation, icons, documents, ZIP…); `build.sh` runs it and won't install a build that fails |
 
 ## Good to know
 
