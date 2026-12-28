@@ -11,25 +11,19 @@ struct ConvmogError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// A batch where some files worked: what was made, and what went wrong with the first one that didn't.
 struct PartialFailure: LocalizedError {
     let made: [URL]
     let message: String
     var errorDescription: String? { message }
 }
 
-/// Every conversion runs locally: ImageIO, PDFKit, AVFoundation and the tools macOS ships
-/// (afconvert, textutil, ditto, tar). ffmpeg is used only when it's installed.
 enum Engine {
     static var ffmpeg: String? {
         ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/local/bin/ffmpeg"]
             .first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    // MARK: - Naming: results land next to the original and never overwrite anything
 
-    /// Names handed out but maybe not written yet. A batch runs four files at once, and photo.png and
-    /// photo.jpg both becoming photo.heic must not pick the same name.
     private static var claimed = Set<String>()
     private static let claimLock = NSLock()
 
@@ -39,19 +33,19 @@ enum Engine {
             if let e = ext { return u.appendingPathExtension(e) }
             return u
         }
+        let key = { (u: URL) in u.path.precomposedStringWithCanonicalMapping.lowercased() }
         claimLock.lock()
         defer { claimLock.unlock() }
         var url = make(base)
         var n = 2
-        while FileManager.default.fileExists(atPath: url.path) || claimed.contains(url.path) {
+        while FileManager.default.fileExists(atPath: url.path) || claimed.contains(key(url)) {
             url = make("\(base) \(n)")
             n += 1
         }
-        claimed.insert(url.path)
+        claimed.insert(key(url))
         return url
     }
 
-    /// After a job the files are on disk (or cleaned up), so the disk alone decides names again.
     static func forgetClaims() {
         claimLock.lock()
         claimed.removeAll()
@@ -75,7 +69,6 @@ enum Engine {
         return String(repeating: "0", count: max(0, String(total).count - s.count)) + s
     }
 
-    /// Runs `body` to produce `out`; cleans up a half-written file if it fails.
     static func producing(_ out: URL, _ body: () throws -> Void) throws -> URL {
         do {
             try body()
@@ -113,7 +106,6 @@ enum Engine {
         return try DispatchQueue.main.sync { try body() }
     }
 
-    // MARK: - Images (ImageIO)
 
     static func pixelSize(_ url: URL) -> (Int, Int)? {
         if Catalog.ext(url) == "svg" {
@@ -129,7 +121,6 @@ enum Engine {
         return (w, h)
     }
 
-    /// Decodes upright (EXIF orientation applied), optionally downscaled with high quality.
     static func loadImage(_ url: URL, maxPixel: Int? = nil) throws -> CGImage {
         if Catalog.ext(url) == "svg" {
             guard let size = pixelSize(url) else { throw ConvmogError("Can't read \(url.lastPathComponent)") }
@@ -158,7 +149,6 @@ enum Engine {
         return image
     }
 
-    /// Original metadata with orientation reset, since pixels are already upright.
     static func metadata(_ url: URL) -> [CFString: Any] {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               var p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return [:] }
@@ -185,7 +175,6 @@ enum Engine {
         }
     }
 
-    /// A drawing surface. It has an alpha channel only when the picture it's for does, unless `opaque` forces none.
     static func canvas(_ w: Int, _ h: Int, like image: CGImage? = nil, opaque: Bool = false) throws -> CGContext {
         let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
         let preferred = image?.colorSpace?.model == .rgb ? (image?.colorSpace ?? srgb) : srgb
@@ -205,8 +194,6 @@ enum Engine {
         }
     }
 
-    /// Whether any pixel is actually see-through. The alpha channel alone says nothing: every macOS
-    /// screenshot has one, with every pixel solid. Looked at on a copy at most 256px wide.
     static func isTransparent(_ image: CGImage) -> Bool {
         guard hasAlpha(image) else { return false }
         let k = min(1, 256 / CGFloat(max(image.width, image.height)))
@@ -223,9 +210,6 @@ enum Engine {
         return false
     }
 
-    /// Whether the file itself has transparency. JPEG and camera RAW never do; anything unknown counts as yes,
-    /// so transparency is never thrown away. A canvas or a filter adds an alpha channel even to a RAW photo,
-    /// so format choices look here, not at the processed pixels.
     static func sourceHasAlpha(_ url: URL) -> Bool {
         if let s = CGImageSourceCreateWithURL(url as CFURL, nil),
            let p = CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any],
@@ -234,13 +218,12 @@ enum Engine {
         return !(t.conforms(to: .jpeg) || t.conforms(to: .rawImage))
     }
 
-    /// Image tools read one frame, so on an animated GIF they'd quietly return a still. Say so instead.
     static func refuseAnimated(_ src: URL) throws {
-        guard Catalog.ext(src) == "gif", let s = CGImageSourceCreateWithURL(src as CFURL, nil),
+        let e = Catalog.ext(src)
+        guard ["gif", "png", "apng", "webp"].contains(e), let s = CGImageSourceCreateWithURL(src as CFURL, nil),
               CGImageSourceGetCount(s) > 1 else { return }
-        // Only ffmpeg's WEBP keeps the frames, and its wedge is there only when ffmpeg is installed.
-        let webp = Engine.ffmpeg != nil && !Catalog.writableImages.contains("org.webmproject.webp")
-        throw ConvmogError("Animated GIFs aren't supported by this tool" + (webp ? " — try WEBP, which keeps the animation" : ""))
+        let webp = e != "webp" && Engine.ffmpeg != nil && !Catalog.writableImages.contains("org.webmproject.webp")
+        throw ConvmogError("Animated pictures aren't supported by this tool" + (webp ? " — try WEBP, which keeps the animation" : ""))
     }
 
     static func flatten(_ image: CGImage) throws -> CGImage {
@@ -261,16 +244,13 @@ enum Engine {
         return crop
     }
 
-    /// `size` scaled to fit inside `box`, centred, keeping its shape.
     static func fit(_ size: CGSize, in box: CGRect) -> CGRect {
         let k = min(box.width / size.width, box.height / size.height)
         let w = size.width * k, h = size.height * k
         return CGRect(x: box.midX - w / 2, y: box.midY - h / 2, width: w, height: h)
     }
 
-    // MARK: Vector logos (SVG, or a one-page PDF): drawn fresh at every size, so even a 1024px icon is sharp.
 
-    /// shortcut: the image tools see an SVG as a picture this many pixels on its long side; icons draw from the vector itself.
     static let svgSide = 2048
 
     static func svgSize(_ url: URL) -> CGSize? {
@@ -280,7 +260,6 @@ enum Engine {
 
     static func isVector(_ url: URL) -> Bool { ["svg", "pdf"].contains(Catalog.ext(url)) }
 
-    /// Draws an SVG, or a PDF's first page as it's shown, to fit `box` in `ctx` (y up).
     static func drawVector(_ src: URL, in ctx: CGContext, fitting box: CGRect) throws {
         if Catalog.ext(src) == "pdf" {
             guard let page = try openPDF(src).page(at: 0) else { throw ConvmogError("That PDF has no pages") }
@@ -302,8 +281,6 @@ enum Engine {
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    /// ICO and ICNS with every size Windows and macOS ask for. Each is drawn from the source, fitted on a
-    /// transparent square, so a wide logo keeps its ends instead of being cut to its middle.
     static func makeIcon(_ src: URL, ext: String) throws -> URL {
         let sides = ext == "ico" ? [16, 24, 32, 48, 64, 128, 256] : [16, 32, 64, 128, 256, 512, 1024]
         let picture: CGImage? = try isVector(src) ? nil : loadImage(src)
@@ -330,7 +307,6 @@ enum Engine {
         return try producing(out) { try iconFile(pngs, ext: ext).write(to: out) }
     }
 
-    /// An ICO or ICNS file: a short header and a list of PNGs. Written by hand because ImageIO puts only one size in an ICO.
     static func iconFile(_ pngs: [(side: Int, png: Data)], ext: String) -> Data {
         var d = Data()
         func le16(_ v: Int) { d.append(contentsOf: [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF)]) }
@@ -340,7 +316,7 @@ enum Engine {
             le16(0); le16(1); le16(pngs.count)
             var offset = 6 + 16 * pngs.count
             for p in pngs {
-                d.append(contentsOf: [UInt8(p.side & 0xFF), UInt8(p.side & 0xFF), 0, 0])   // 256 is written as 0
+                d.append(contentsOf: [UInt8(p.side & 0xFF), UInt8(p.side & 0xFF), 0, 0])
                 le16(1); le16(32); le32(p.png.count); le32(offset)
                 offset += p.png.count
             }
@@ -358,7 +334,6 @@ enum Engine {
         return d
     }
 
-    /// Saves in the source's own format when this Mac can write it, otherwise PNG (alpha) or JPG.
     static func saveSame(_ image: CGImage, like src: URL, suffix: String, quality: Double = 0.9, keepMeta: Bool = true) throws -> URL {
         try refuseAnimated(src)
         let e = Catalog.ext(src)
@@ -395,7 +370,6 @@ enum Engine {
         try refuseAnimated(src)
         let image = try loadImage(src)
         let alpha = sourceHasAlpha(src) && isTransparent(image)
-        // Transparent art keeps its alpha in HEIC; everything else, screenshots included, becomes a lean JPG (or stays HEIC).
         if alpha, Catalog.writableImages.contains("public.heic") {
             let out = output(src, ext: "heic", suffix: "-small")
             return try producing(out) { try writeImage(image, to: out, uti: "public.heic", quality: 0.6, props: metadata(src)) }
@@ -414,7 +388,6 @@ enum Engine {
         return try saveSame(loadImage(src, maxPixel: side), like: src, suffix: "-half")
     }
 
-    /// Fits inside long × short (1920 × 1080 for 1080p), whichever way the photo is turned; never enlarges.
     static func resizeImage(_ src: URL, fitting long: Int, _ short: Int) throws -> URL {
         guard let size = pixelSize(src) else { throw ConvmogError("Can't read \(src.lastPathComponent)") }
         let longest = Double(max(size.0, size.1)), shortest = Double(min(size.0, size.1))
@@ -447,8 +420,6 @@ enum Engine {
         return try saveSame(out, like: src, suffix: "-flipped")
     }
 
-    /// Everything that differs from the corner colour, in top-down pixel coordinates; nil when the image is one flat colour.
-    /// Big images are scanned at up to 2000px and the box is rounded outwards, so no content is shaved.
     static func contentRect(_ image: CGImage) throws -> CGRect? {
         let k = min(1, 2000 / CGFloat(max(image.width, image.height)))
         let w = max(1, Int(CGFloat(image.width) * k)), h = max(1, Int(CGFloat(image.height) * k))
@@ -483,18 +454,15 @@ enum Engine {
         }
         guard maxX >= 0 else { return nil }
         let pad = k < 1 ? 1 : 0
-        let x0 = max(0, Int((CGFloat(minX) / k).rounded(.down)) - pad)
-        let y0 = max(0, Int((CGFloat(minY) / k).rounded(.down)) - pad)
-        let x1 = min(image.width, Int((CGFloat(maxX + 1) / k).rounded(.up)) + pad)
-        let y1 = min(image.height, Int((CGFloat(maxY + 1) / k).rounded(.up)) + pad)
+        let kx = CGFloat(w) / CGFloat(image.width), ky = CGFloat(h) / CGFloat(image.height)
+        let x0 = max(0, Int((CGFloat(minX) / kx).rounded(.down)) - pad)
+        let y0 = max(0, Int((CGFloat(minY) / ky).rounded(.down)) - pad)
+        let x1 = min(image.width, Int((CGFloat(maxX + 1) / kx).rounded(.up)) + pad)
+        let y1 = min(image.height, Int((CGFloat(maxY + 1) / ky).rounded(.up)) + pad)
         return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
 
-    // MARK: Crop. The person picks the area in CropPanel. Areas are 0…1 of the picture, top-left origin,
-    // so the same area means the same thing on a preview, a full-size photo, or any page.
 
-    /// What the crop window shows: a preview, the area to start from (the empty edges already trimmed),
-    /// and the full size with its unit for the size readout.
     static func cropPreview(_ src: URL) throws -> (image: CGImage, start: CGRect, size: CGSize, unit: String) {
         let image: CGImage, size: CGSize, unit: String
         switch Catalog.kind(src) {
@@ -508,8 +476,6 @@ enum Engine {
         default:
             try refuseAnimated(src)
             image = try loadImage(src, maxPixel: 1600)
-            // The stored size comes before the "turned" tag (a portrait iPhone photo is stored landscape),
-            // so it's matched to the upright preview.
             let stored = pixelSize(src) ?? (image.width, image.height)
             let full = (stored.0 >= stored.1) == (image.width >= image.height) ? stored : (stored.1, stored.0)
             size = CGSize(width: full.0, height: full.1)
@@ -534,7 +500,6 @@ enum Engine {
         }
     }
 
-    /// A PDF to crop: the file itself, or a document laid out on A4 pages.
     private static func cropSource(_ src: URL) throws -> PDFDocument {
         if Catalog.kind(src) == .pdf { return try openPDF(src) }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("convmog-\(UUID().uuidString).pdf")
@@ -546,7 +511,6 @@ enum Engine {
         return doc
     }
 
-    /// An area (0…1, top-left origin) as whole pixels of `image`, at least 1×1 and inside it.
     static func pixels(_ area: CGRect, in image: CGImage) -> CGRect {
         let w = CGFloat(image.width), h = CGFloat(image.height)
         let x0 = min(max((area.minX * w).rounded(), 0), w - 1), y0 = min(max((area.minY * h).rounded(), 0), h - 1)
@@ -554,20 +518,17 @@ enum Engine {
         return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
 
-    /// The same area on every page, measured on the page as it is shown (its crop box and rotation).
     static func cropPages(_ doc: PDFDocument, to area: CGRect) {
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
             let a = unrotate(area, by: page.rotation)
             let shown = page.bounds(for: .cropBox)
-            // y runs down in the area and up in PDF points.
             let box = CGRect(x: shown.minX + a.minX * shown.width, y: shown.minY + (1 - a.maxY) * shown.height,
                              width: a.width * shown.width, height: a.height * shown.height)
             page.setBounds(box.intersection(shown), for: .cropBox)
         }
     }
 
-    /// An area on a page shown turned clockwise by `degrees`, as the same area on the unturned page.
     static func unrotate(_ a: CGRect, by degrees: Int) -> CGRect {
         switch ((degrees % 360) + 360) % 360 {
         case 90: return CGRect(x: a.minY, y: 1 - a.maxX, width: a.height, height: a.width)
@@ -577,7 +538,6 @@ enum Engine {
         }
     }
 
-    /// One Core Image context for every photo: making one is slow, and it's safe to share between threads.
     static let ciContext = CIContext()
 
     static func monoImage(_ src: URL) throws -> URL {
@@ -596,7 +556,6 @@ enum Engine {
         try saveSame(loadImage(src), like: src, suffix: "-clean", quality: 0.95, keepMeta: false)
     }
 
-    // MARK: - PDF (PDFKit)
 
     static func openPDF(_ url: URL) throws -> PDFDocument {
         guard let doc = PDFDocument(url: url) else { throw ConvmogError("Can't open \(url.lastPathComponent)") }
@@ -613,7 +572,6 @@ enum Engine {
         return out
     }
 
-    /// The page as a viewer shows it: its crop box, turned by its rotation.
     static func render(_ page: PDFPage, scale: CGFloat = 2) throws -> CGImage {
         let box = page.bounds(for: .cropBox)
         let turned = abs(page.rotation) % 180 == 90
@@ -628,7 +586,6 @@ enum Engine {
         return image
     }
 
-    /// Images and/or PDFs → one PDF, in the order they were dragged.
     static func mergeToPDF(_ urls: [URL]) throws -> URL {
         let doc = PDFDocument()
         for u in urls {
@@ -638,13 +595,11 @@ enum Engine {
                     if let page = source.page(at: i)?.copy() as? PDFPage { doc.insert(page, at: doc.pageCount) }
                 }
             } else {
-                // Each page holds its bitmap until the PDF is written, so decode only what an A4 page at 300 dpi
-                // can show (3508px on the long side). 30 photos at 48 MP would otherwise sit in memory at ~5.8 GB.
                 try autoreleasepool {
                     let longest = pixelSize(u).map { max($0.0, $0.1) } ?? 3508
                     let image = try loadImage(u, maxPixel: min(longest, 3508))
                     let w = CGFloat(image.width), h = CGFloat(image.height)
-                    let k = min(1, 842 / max(w, h))   // longest side fits an A4 page in points
+                    let k = min(1, 842 / max(w, h))
                     guard let page = PDFPage(image: NSImage(cgImage: image, size: NSSize(width: w * k, height: h * k))) else {
                         throw ConvmogError("Couldn't place \(u.lastPathComponent)")
                     }
@@ -667,7 +622,6 @@ enum Engine {
         }
         let dir = try folder(src, suffix: " pages")
         let base = src.deletingPathExtension().lastPathComponent
-        // A failure part-way removes the whole folder, so no half-finished set of pages is left behind.
         return try producing(dir) {
             for i in 0..<doc.pageCount {
                 guard let page = doc.page(at: i) else { continue }
@@ -703,8 +657,15 @@ enum Engine {
     static func compressPDF(_ src: URL) throws -> URL {
         let doc = try openPDF(src)
         guard #available(macOS 13.4, *) else { throw ConvmogError("PDF compression needs macOS 13.4 or later") }
-        return try writePDF(doc, to: output(src, ext: "pdf", suffix: "-small"),
-                            options: [.saveImagesAsJPEGOption: true, .optimizeImagesForScreenOption: true])
+        return try shrunk(writePDF(doc, to: output(src, ext: "pdf", suffix: "-small"),
+                                   options: [.saveImagesAsJPEGOption: true, .optimizeImagesForScreenOption: true]), from: src)
+    }
+
+    static func shrunk(_ out: URL, from src: URL) throws -> URL {
+        let size = { (u: URL) in (try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0 }
+        guard size(out) >= size(src) else { return out }
+        try? FileManager.default.removeItem(at: out)
+        throw ConvmogError("\(src.lastPathComponent) is already as small as it gets")
     }
 
     static func ocrPDF(_ src: URL) throws -> URL {
@@ -750,7 +711,6 @@ enum Engine {
         return try producing(out) { try writeImage(image, to: out, uti: "public.png") }
     }
 
-    // MARK: - Video & audio (AVFoundation)
 
     static func seconds(_ asset: AVAsset) -> Double {
         let s = CMTimeGetSeconds(asset.duration)
@@ -781,7 +741,6 @@ enum Engine {
         done.wait()
         guard session.status == .completed else {
             try? FileManager.default.removeItem(at: out)
-            // Some streams can't be copied as they are into the new container (ProRes into MP4): re-encode them.
             if preset == AVAssetExportPresetPassthrough {
                 return try export(asset, preset: AVAssetExportPresetHighestQuality, to: out, type: type, clean: clean, range: range)
             }
@@ -887,7 +846,6 @@ enum Engine {
             let asset = AVURLAsset(url: u)
             let span = CMTimeRange(start: .zero, duration: asset.duration)
             if let vt = videoTrack, let v = asset.tracks(withMediaType: .video).first {
-                // One track has one size and one rotation, so a portrait clip joined to a landscape one would come out sideways.
                 if let first = shape, first.size != v.naturalSize || first.turn != v.preferredTransform {
                     throw ConvmogError("Join needs clips with the same size and orientation — \(u.lastPathComponent) differs")
                 }
@@ -914,7 +872,7 @@ enum Engine {
         let length = min(seconds(asset), 30)
         guard length > 0 else { throw ConvmogError("Couldn't read the audio") }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("m4a")
-        defer { try? FileManager.default.removeItem(at: temp) }   // gone once moved; still there if anything failed
+        defer { try? FileManager.default.removeItem(at: temp) }
         try export(asset, preset: AVAssetExportPresetAppleM4A, to: temp, type: .m4a,
                    range: CMTimeRange(start: .zero, duration: CMTime(seconds: length, preferredTimescale: 600)))
         let out = output(src, ext: "m4r")
@@ -927,18 +885,14 @@ enum Engine {
         return try producing(out) { try run("/usr/bin/afconvert", args + [src.path, out.path]) }
     }
 
-    // MARK: - ffmpeg (optional)
 
-    /// H.264 needs an even width and height, so odd sizes (a 1365×767 window recording) round down by a pixel.
     static let evenSize = ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
-    /// The one H.264 recipe every re-encode shares; the quality options follow it.
     static let x264 = evenSize + ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
 
     static let ffArgs: [String: [String]] = [
         "mp4": x264 + ["-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
         "mov": x264 + ["-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "192k"],
         "webm": ["-c:v", "libvpx-vp9", "-crf", "33", "-b:v", "0", "-row-mt", "1", "-c:a", "libopus", "-b:a", "128k"],
-        // Every audio, video and subtitle stream, but not the data tracks iPhones and cameras add: MKV can't hold them.
         "mkv": ["-map", "0", "-map", "-0:d", "-c", "copy"],
         "avi": evenSize + ["-c:v", "mpeg4", "-q:v", "4", "-c:a", "libmp3lame", "-q:a", "3"],
         "gif": ["-t", "8", "-vf", "fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse", "-loop", "0"],
@@ -954,7 +908,8 @@ enum Engine {
     static func ff(_ src: URL, ext: String, suffix: String = "", args: [String]? = nil) throws -> URL {
         guard let bin = ffmpeg else { throw ConvmogError("Needs ffmpeg — run: brew install ffmpeg") }
         let out = output(src, ext: ext, suffix: suffix)
-        let codec = args ?? ffArgs[ext] ?? []
+        var codec = args ?? ffArgs[ext] ?? []
+        if ext == "mkv", Catalog.avVideo.contains(Catalog.ext(src)) { codec += ["-c:s", "srt"] }
         return try producing(out) {
             try run(bin, ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", src.path] + codec + [out.path])
         }
@@ -964,11 +919,9 @@ enum Engine {
         let e = Catalog.canon(Catalog.ext(src))
         let target = ffArgs[e] != nil ? e : "m4a"
         return try ff(src, ext: target, suffix: "-loud",
-                      // loudnorm works at 192 kHz internally; without -ar the file comes out at that rate, 4× the size.
                       args: ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11"] + (ffArgs[target] ?? []) + ["-ar", "48000"])
     }
 
-    // MARK: - Documents (textutil + Cocoa text system)
 
     static func convertDoc(_ src: URL, to ext: String) throws -> URL {
         let out = output(src, ext: ext)
@@ -976,8 +929,13 @@ enum Engine {
             let text = try loadDoc(src)
             return try producing(out) { try writeAttributed(text, to: out, ext: ext) }
         }
-        // -noload: an HTML file's linked images and stylesheets are not fetched from the web.
-        return try producing(out) { try run("/usr/bin/textutil", ["-noload", "-convert", ext, "-output", out.path, src.path]) }
+        return try producing(out) { try run("/usr/bin/textutil", noload(src) + ["-convert", ext, "-output", out.path, src.path]) }
+    }
+
+    static func noload(_ src: URL) -> [String] {
+        guard Catalog.canon(Catalog.ext(src)) == "html", let head = try? Data(contentsOf: src, options: .alwaysMapped).prefix(2048),
+              !String(decoding: head, as: UTF8.self).lowercased().contains("charset") else { return ["-noload"] }
+        return ["-noload", "-inputencoding", "UTF-8"]
     }
 
     static func mergeDocs(_ urls: [URL]) throws -> URL {
@@ -995,12 +953,10 @@ enum Engine {
         case "md":
             let text = try String(contentsOf: src, encoding: .utf8)
             return try onMain { markdown(text) }
-        case "html":
-            // Apple's HTML reader fetches the images and stylesheets a page links to, and waits for them on the
-            // main thread. textutil -noload reads the page in its own process without touching the network.
+        case "html", "webarchive":
             let temp = FileManager.default.temporaryDirectory.appendingPathComponent("convmog-\(UUID().uuidString).rtf")
             defer { try? FileManager.default.removeItem(at: temp) }
-            try run("/usr/bin/textutil", ["-noload", "-convert", "rtf", "-output", temp.path, src.path])
+            try run("/usr/bin/textutil", noload(src) + ["-convert", "rtf", "-output", temp.path, src.path])
             return try onMain { try NSAttributedString(url: temp, options: [:], documentAttributes: nil) }
         default:
             return try onMain { try NSAttributedString(url: src, options: [:], documentAttributes: nil) }
@@ -1019,7 +975,6 @@ enum Engine {
         try data.write(to: out)
     }
 
-    /// Paginates attributed text onto A4 pages and saves straight to a PDF file.
     static func printPDF(_ text: NSAttributedString, to out: URL) throws {
         let ok: Bool = try onMain {
             let info = NSPrintInfo()
@@ -1054,7 +1009,6 @@ enum Engine {
         guard ok else { throw ConvmogError("Couldn't lay out the PDF") }
     }
 
-    /// Light Markdown → rich text: headings, bullets, code blocks, and inline bold/italic/code/links.
     static func markdown(_ source: String) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let body = NSFont.systemFont(ofSize: 11.5)
@@ -1108,7 +1062,6 @@ enum Engine {
         return out
     }
 
-    // MARK: - Archives (ditto, zip, tar — all built in)
 
     static func zip(_ urls: [URL]) throws -> URL {
         if urls.count == 1 {
@@ -1118,14 +1071,16 @@ enum Engine {
                 try run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", src.path, out.path])
             }
         }
-        let dir = urls[0].deletingLastPathComponent()
-        let together = urls.allSatisfy { $0.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL }
-        let out = unique(dir, "Archive", "zip")
-        // "./" so a file named like an option (-m would delete the files after zipping them) stays a file name.
-        let items = together ? urls.map { "./" + $0.lastPathComponent } : urls.map(\.path)
-        let flags = ["-r", "-q", "-y"] + (together ? [] : ["-j"])   // -j: no Users/<name>/… paths inside
+        var seen = Set<String>()
+        if let twin = urls.first(where: { !seen.insert($0.lastPathComponent.lowercased()).inserted }) {
+            throw ConvmogError("Two items are called \(twin.lastPathComponent) — rename one first")
+        }
+        let out = unique(urls[0].deletingLastPathComponent(), "Archive", "zip")
+        let groups = Dictionary(grouping: urls) { $0.deletingLastPathComponent().standardizedFileURL }
         return try producing(out) {
-            try run("/usr/bin/zip", flags + [out.path] + items + ["-x", "*.DS_Store"], cwd: dir)
+            for (dir, group) in groups {
+                try run("/usr/bin/zip", ["-r", "-q", "-y", out.path] + group.map { "./" + $0.lastPathComponent } + ["-x", "*.DS_Store"], cwd: dir)
+            }
         }
     }
 

@@ -1,6 +1,5 @@
 import AppKit
 
-// MARK: - Controller: owns the floating panel and the material disc
 
 @MainActor
 final class WheelController {
@@ -29,7 +28,7 @@ final class WheelController {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        panel.appearance = NSAppearance(named: .aqua)   // white glass even in Dark Mode
+        panel.appearance = NSAppearance(named: .aqua)
 
         let root = NSView(frame: NSRect(x: 0, y: 0, width: size, height: size))
         root.wantsLayer = true
@@ -60,7 +59,6 @@ final class WheelController {
         self.toolsMode = convert.isEmpty ? true : (tools.isEmpty ? false : toolsMode)
         generation += 1
 
-        // Centre on the cursor; keep the whole disc on screen.
         let size = WheelView.size
         let margin = size / 2 - WheelView.discRadius
         var origin = NSPoint(x: point.x - size / 2, y: point.y - size / 2)
@@ -94,7 +92,6 @@ final class WheelController {
         wheel.setActions(on ? tools : convert, toolsMode: on, canSwitch: true, animated: true)
     }
 
-    /// Called on mouse-up. Waits a beat so a drop on a wedge (delivered just after) wins the race.
     func dismissAfterDrag() {
         guard isOpen else { return }
         let g = generation
@@ -129,7 +126,6 @@ final class WheelController {
     }
 }
 
-// MARK: - The wheel itself: a layer-hosting view that is also the drop target
 
 @MainActor
 final class WheelView: NSView {
@@ -141,18 +137,17 @@ final class WheelView: NSView {
 
     var onDrop: ((Action) -> Void)?
 
-    /// Letting go of ⌥ a hair before the mouse is one motion. For this long after the wheel switches,
-    /// a drop still applies the wedge that was under the cursor before the switch.
     static let graceAfterSwitch: CFTimeInterval = 0.35
-    private var aimedBeforeSwitch: (action: Action, at: CFTimeInterval)?
+    private var aimedBeforeSwitch: (action: Action, at: CFTimeInterval, point: NSPoint)?
+    private var lastPoint = NSPoint.zero
 
     private let root = CALayer()
     private let ring = CALayer()
     private var host = CALayer()
-    private let sheen = CAGradientLayer()      // light across the top of the glass
-    private let shade = CAGradientLayer()      // thickness at the bottom edge
-    private let rimLight = CAGradientLayer()   // the rim catching light: bright on top, softer below
-    private let edges = CAShapeLayer()         // inner thickness line
+    private let sheen = CAGradientLayer()
+    private let shade = CAGradientLayer()
+    private let rimLight = CAGradientLayer()
+    private let edges = CAShapeLayer()
     private let hub = CALayer()
     private let hubWell = CAShapeLayer()
     private let icon = CALayer()
@@ -166,7 +161,7 @@ final class WheelView: NSView {
     private var toolsMode = false
     private var canSwitch = false
     private var fileName = ""
-    private var hovered: Int?   // nil = outside, -1 = hub, n = wedge
+    private var hovered: Int?
 
     private var centre: CGPoint { CGPoint(x: bounds.midX, y: bounds.midY) }
     private var backing: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
@@ -196,7 +191,6 @@ final class WheelView: NSView {
             ring.addSublayer(host)
             ring.addSublayer(hub)
 
-            // Depth on the glass, beneath the wedges.
             let r = Self.discRadius
             let disc = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
             for g in [sheen, shade, rimLight] {
@@ -205,7 +199,7 @@ final class WheelView: NSView {
                 g.masksToBounds = true
             }
             sheen.colors = [NSColor(white: 1, alpha: 0.55).cgColor, NSColor(white: 1, alpha: 0).cgColor]
-            sheen.startPoint = CGPoint(x: 0.5, y: 1)   // y points up on macOS
+            sheen.startPoint = CGPoint(x: 0.5, y: 1)
             sheen.endPoint = CGPoint(x: 0.5, y: 0.5)
             shade.colors = [NSColor(srgbRed: 0.04, green: 0.13, blue: 0.2, alpha: 0.09).cgColor, NSColor.clear.cgColor]
             shade.startPoint = CGPoint(x: 0.5, y: 0)
@@ -232,7 +226,6 @@ final class WheelView: NSView {
             hubWell.path = CGPath(ellipseIn: CGRect(x: c.x - Self.hubRadius, y: c.y - Self.hubRadius,
                                                     width: Self.hubRadius * 2, height: Self.hubRadius * 2),
                                   transform: nil)
-            // The hub is a raised glass lens.
             hubWell.fillColor = Palette.lens.cgColor
             hubWell.shadowPath = hubWell.path
             hubWell.shadowColor = NSColor.black.cgColor
@@ -275,13 +268,12 @@ final class WheelView: NSView {
             title.position = CGPoint(x: c.x, y: c.y - 12)
             hub.addSublayer(title)
 
-            Self.style(hint, font: .systemFont(ofSize: 9.5, weight: .medium), color: Palette.muted, width: 92)   // the hub is ~93pt wide here
+            Self.style(hint, font: .systemFont(ofSize: 9.5, weight: .medium), color: Palette.muted, width: 92)
             hint.position = CGPoint(x: c.x, y: c.y - 27)
             hub.addSublayer(hint)
         }
     }
 
-    // MARK: Configure / modes
 
     func configure(urls: [URL], actions: [Action], toolsMode: Bool, canSwitch: Bool) {
         fileName = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) files"
@@ -302,9 +294,9 @@ final class WheelView: NSView {
     }
 
     func setActions(_ actions: [Action], toolsMode: Bool, canSwitch: Bool, animated: Bool) {
-        if animated, let i = hovered, self.actions.indices.contains(i) {
-            aimedBeforeSwitch = (self.actions[i], CACurrentMediaTime())
-        } else if !animated {
+        if animated, !toolsMode, let i = hovered, self.actions.indices.contains(i) {
+            aimedBeforeSwitch = (self.actions[i], CACurrentMediaTime(), lastPoint)
+        } else {
             aimedBeforeSwitch = nil
         }
         self.actions = actions
@@ -351,9 +343,7 @@ final class WheelView: NSView {
         }
     }
 
-    // MARK: Motion moments
 
-    /// The ring blooms out of the cursor: critically damped, no overshoot.
     func bloom() {
         ring.removeAllAnimations()
         Motion.still {
@@ -366,7 +356,6 @@ final class WheelView: NSView {
         }
     }
 
-    /// Cancel folds back into the cursor along the same path; a pick pushes the chosen wedge out.
     func collapse(picked: Bool) {
         if picked, let i = hovered, segments.indices.contains(i) {
             Motion.animate(segments[i].group, "transform.scale", to: 1.1, response: 0.22)
@@ -376,7 +365,6 @@ final class WheelView: NSView {
         Motion.animate(ring, "opacity", to: 0.0, spring: false, duration: picked ? 0.2 : 0.14)
     }
 
-    // MARK: Hover
 
     private func setHovered(_ next: Int?) {
         guard next != hovered else { return }
@@ -420,7 +408,6 @@ final class WheelView: NSView {
         return Self.wedge(dx: dx, dy: dy, count: actions.count)
     }
 
-    /// Wedge 0 is centred at 12 o'clock, then clockwise. y points up.
     nonisolated static func wedge(dx: CGFloat, dy: CGFloat, count: Int) -> Int {
         let sweep = 2 * CGFloat.pi / CGFloat(count)
         var offset = (CGFloat.pi / 2 + sweep / 2 - atan2(dy, dx)).truncatingRemainder(dividingBy: 2 * .pi)
@@ -428,7 +415,6 @@ final class WheelView: NSView {
         return min(Int(offset / sweep), count - 1)
     }
 
-    // MARK: Drop target
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { track(sender) }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { track(sender) }
@@ -442,20 +428,23 @@ final class WheelView: NSView {
         return true
     }
 
-    /// The wedge a drop applies: the one aimed at just before a ⌥ switch, else the one under the cursor.
-    private var dropTarget: Action? {
+    var dropTarget: Action? {
         if let aimed = aimedBeforeSwitch, CACurrentMediaTime() - aimed.at < Self.graceAfterSwitch { return aimed.action }
         if let i = hovered, actions.indices.contains(i) { return actions[i] }
         return nil
     }
 
     private func track(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let p = convert(sender.draggingLocation, from: nil)
+        track(at: convert(sender.draggingLocation, from: nil))
+    }
+
+    func track(at p: NSPoint) -> NSDragOperation {
+        lastPoint = p
+        if let a = aimedBeforeSwitch, hypot(p.x - a.point.x, p.y - a.point.y) > 8 { aimedBeforeSwitch = nil }
         setHovered(zone(at: p))
         return dropTarget != nil ? .copy : []
     }
 
-    // MARK: Text helpers
 
     static func style(_ t: CATextLayer, font: NSFont, color: NSColor, width: CGFloat) {
         t.font = font
@@ -481,13 +470,12 @@ final class WheelView: NSView {
     }
 }
 
-// MARK: - One wedge
 
 @MainActor
 final class Segment {
     let group = CALayer()
     private let shape = CAShapeLayer()
-    private let gloss = CAGradientLayer()   // sheen on the lit wedge
+    private let gloss = CAGradientLayer()
     private let label = CATextLayer()
     private var detail: CATextLayer?
     private var symbol: CALayer?
@@ -513,8 +501,6 @@ final class Segment {
                 shape.fillRule = .evenOdd
                 shape.lineWidth = 0
             } else {
-                // Opaque fill + matching round-joined stroke = softly rounded corners;
-                // layer opacity then tints it, so the overlap never shows.
                 shape.path = Segment.wedge(centre: c, inner: ri + 2, outer: ro - 2, mid: mid, sweep: sweep, gap: 7)
                 shape.lineWidth = 4
                 shape.lineJoin = .round
@@ -599,7 +585,6 @@ final class Segment {
         }
     }
 
-    /// An annular wedge whose gaps have parallel sides of constant width.
     static func wedge(centre c: CGPoint, inner ri: CGFloat, outer ro: CGFloat, mid: CGFloat, sweep: CGFloat, gap g: CGFloat) -> CGPath {
         let half = sweep / 2
         let dOut = asin(min(1, (g / 2) / ro))

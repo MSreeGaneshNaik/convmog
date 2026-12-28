@@ -3,28 +3,23 @@ import AVFoundation
 import UniformTypeIdentifiers
 import ImageIO
 
-/// The work behind a wedge. It runs off the main thread and returns the files it made.
 typealias Job = ([URL]) throws -> [URL]
 
 enum Work {
     case now(Job)
-    /// Needs a choice first (Crop): on the main thread it asks, then hands back the job to run.
-    /// If the person cancels it never calls back.
-    case ask(@MainActor ([URL], @escaping @MainActor (@escaping Job) -> Void) -> Void)
+    case ask(@MainActor ([URL], @escaping @MainActor ([URL], @escaping Job) -> Void) -> Void)
 }
 
-/// One wedge on the wheel.
 struct Action {
     let label: String
     let detail: String
-    let symbol: String?          // nil = a format wedge (text), set = a tool wedge (icon + text)
-    let verb: String             // shown in the status pill while working
+    let symbol: String?
+    let verb: String
     let work: Work
 }
 
 enum Kind { case image, video, audio, pdf, doc, archive, other }
 
-/// Decides which wedges a dragged file gets. Only formats this Mac can actually write are offered.
 enum Catalog {
     static let avVideo: Set<String> = ["mp4", "mov", "m4v", "3gp"]
     static let anyVideo: Set<String> = avVideo.union(["avi", "mkv", "webm", "flv", "wmv", "mpg", "mpeg", "ts", "mts", "m2ts", "ogv"])
@@ -34,7 +29,6 @@ enum Catalog {
     static let archives: Set<String> = ["zip", "tar", "tgz", "tbz", "txz", "7z", "rar"]
     static let readableImages = Set((CGImageSourceCopyTypeIdentifiers() as? [String]) ?? [])
     static let writableImages = Set((CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? [])
-    /// SVG logos are drawn by AppKit, on the macOS versions whose NSImage reads SVG.
     static let svgReadable = NSImage.imageTypes.contains(UTType.svg.identifier)
 
     static func ext(_ url: URL) -> String { url.pathExtension.lowercased() }
@@ -60,18 +54,18 @@ enum Catalog {
     static func kind(_ url: URL) -> Kind {
         let e = ext(url)
         if e == "pdf" { return .pdf }
-        // .ts and .mts are TypeScript as often as video, so those count as video only if the bytes say so.
         if ["ts", "mts", "m2ts"].contains(e) { return looksLikeTransportStream(url) ? .video : .other }
         if anyVideo.contains(e) { return .video }
         if anyAudio.contains(e) { return .audio }
         if docs.contains(e) { return .doc }
-        if archives.contains(e) || url.lastPathComponent.lowercased().contains(".tar.") { return .archive }
+        if archives.contains(e) || (["gz", "bz2", "xz", "zst", "lz4", "lzma"].contains(e) && url.deletingPathExtension().pathExtension.lowercased() == "tar") {
+            return .archive
+        }
         if e == "svg" { return svgReadable ? .image : .other }
         if let t = UTType(filenameExtension: e), t.conforms(to: .image), readableImages.contains(t.identifier) { return .image }
         return .other
     }
 
-    /// An MPEG transport stream: a 0x47 sync byte every 188 bytes, or every 192 for camera (AVCHD) files.
     static func looksLikeTransportStream(_ url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
@@ -108,22 +102,18 @@ enum Catalog {
         return Array(list.prefix(12))
     }
 
-    // MARK: Builders
 
     static func each(_ f: @escaping (URL) throws -> URL) -> ([URL]) throws -> [URL] {
-        { urls in try gather(urls, name: \.lastPathComponent, f) }
+        { urls in try gather(urls, lanes: urls.contains(where: { kind($0) == .video }) ? 1 : 4, name: \.lastPathComponent, f) }
     }
 
-    /// Runs `f` on every item, four at a time, even after one fails, so one bad photo in a batch doesn't stop the rest.
-    /// A single item fails with its own error; a batch reports how far it got, keeping what was made, in order.
-    /// Never call it on the main thread with an `f` that uses Engine.onMain: the workers would wait on main forever.
-    static func gather<T>(_ items: [T], name: (T) -> String, _ f: (T) throws -> URL) throws -> [URL] {
+    static func gather<T>(_ items: [T], lanes most: Int = 4, name: (T) -> String, _ f: (T) throws -> URL) throws -> [URL] {
         var results = [Result<URL, Error>?](repeating: nil, count: items.count)
-        let lanes = min(items.count, 4)   // not one per core: a big photo decodes to hundreds of MB
+        let lanes = min(items.count, most)
         let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: lanes) { lane in
             for i in stride(from: lane, to: items.count, by: lanes) {
-                let result = Result { try f(items[i]) }
+                let result = autoreleasepool { Result { try f(items[i]) } }
                 lock.lock()
                 results[i] = result
                 lock.unlock()
@@ -143,7 +133,6 @@ enum Catalog {
         throw PartialFailure(made: made, message: "\(made.count) of \(items.count) done · \(name(failed.item)): \(failed.error.localizedDescription)")
     }
 
-    /// In a mixed batch, a file already in the target format is left as it is instead of being re-encoded into a copy.
     static func unless(_ target: String, _ f: @escaping (URL) throws -> URL) -> (URL) throws -> URL {
         { url in try canon(ext(url)) == canon(target) ? url : f(url) }
     }
@@ -156,21 +145,18 @@ enum Catalog {
         Action(label: label, detail: "", symbol: symbol, verb: verb, work: .now(run))
     }
 
-    /// Images, PDFs and documents: the crop window opens beside the wheel, the person picks the area
-    /// (starting from the empty edges trimmed), and Done crops each file to it.
     static let crop = Action(label: "Crop", detail: "", symbol: "crop", verb: "Cropping", work: .ask { urls, go in
         CropPanel.shared.choose(urls,
                                 picked: { picks in
-                                    go { _ in try gather(picks, name: { $0.url.lastPathComponent }) { try Engine.crop($0.url, to: $0.area) } }
+                                    go(picks.map { $0.url }) { _ in try gather(picks, name: { $0.url.lastPathComponent }) { try Engine.crop($0.url, to: $0.area) } }
                                 },
-                                failed: { error in go { _ in throw error } })
+                                failed: { error in go(urls) { _ in throw error } })
     })
 
     static let zip = tool("ZIP", "archivebox", "Zipping") { try [Engine.zip($0)] }
     static let extract = tool("Extract", "archivebox", "Extracting", each(Engine.extract))
     static let merge = tool("Merge", "rectangle.stack", "Merging into one PDF") { try [Engine.mergeToPDF($0)] }
 
-    // MARK: Images
 
     static let imageTargets: [(label: String, uti: String, ext: String, detail: String)] = [
         ("JPG", "public.jpeg", "jpg", "Photo"),
@@ -215,7 +201,6 @@ enum Catalog {
         ]
     }
 
-    // MARK: PDF
 
     static func pdfConvert(_ urls: [URL]) -> [Action] {
         var list = [
@@ -225,8 +210,7 @@ enum Catalog {
             format("RTF", "Rich text", each { try Engine.pdfToDoc($0, ext: "rtf") }),
             format("TXT", "Plain text", each(Engine.pdfToText)),
         ]
-        // A one-page PDF is usually a vector logo: offer icons drawn from it at every size.
-        if urls.allSatisfy({ CGPDFDocument($0 as CFURL)?.numberOfPages == 1 }) {
+        if urls.count <= 10, urls.allSatisfy({ CGPDFDocument($0 as CFURL)?.numberOfPages == 1 }) {
             list.append(format("ICO", "Favicon", each { try Engine.makeIcon($0, ext: "ico") }))
             list.append(format("ICNS", "Mac icon", each { try Engine.makeIcon($0, ext: "icns") }))
         }
@@ -248,7 +232,6 @@ enum Catalog {
         return list
     }
 
-    // MARK: Video
 
     static func videoConvert(_ urls: [URL]) -> [Action] {
         let native = urls.allSatisfy { avVideo.contains(ext($0)) }
@@ -256,7 +239,6 @@ enum Catalog {
         if native {
             let containers: [(String, String, AVFileType)] = [("MP4", "mp4", .mp4), ("MOV", "mov", .mov), ("M4V", "m4v", .m4v)]
             for (label, e, type) in containers where !allAre(urls, e) {
-                // Passthrough rewraps the streams as they are; export() re-encodes only what can't be copied.
                 list.append(format(label, "Video", each(unless(e) { try Engine.exportVideo($0, preset: AVAssetExportPresetPassthrough, type: type, ext: e) })))
             }
             list.append(format("GIF", "8s loop", each(Engine.videoToGIF)))
@@ -303,7 +285,6 @@ enum Catalog {
         return list
     }
 
-    // MARK: Audio
 
     static func audioConvert(_ urls: [URL]) -> [Action] {
         let native = urls.allSatisfy { afAudio.contains(ext($0)) }
@@ -311,7 +292,6 @@ enum Catalog {
         if native {
             let targets: [(String, String, String, [String])] = [
                 ("M4A", "m4a", "AAC", ["-f", "m4af", "-d", "aac", "-b", "256000"]),
-                // 24-bit, so a 24-bit FLAC or studio file keeps every bit; 16-bit sources are padded, still lossless.
                 ("WAV", "wav", "Lossless", ["-f", "WAVE", "-d", "LEI24"]),
                 ("AIFF", "aiff", "Lossless", ["-f", "AIFF", "-d", "BEI24"]),
                 ("FLAC", "flac", "Lossless", ["-f", "flac", "-d", "flac"]),
@@ -354,7 +334,6 @@ enum Catalog {
         return list
     }
 
-    // MARK: Documents
 
     static func docConvert(_ urls: [URL]) -> [Action] {
         let plain = urls.allSatisfy { ["txt", "md"].contains(canon(ext($0))) }

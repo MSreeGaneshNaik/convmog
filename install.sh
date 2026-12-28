@@ -1,9 +1,4 @@
 #!/bin/bash
-# Convmog installer — https://github.com/MSreeGaneshNaik/convmog
-# Downloads the source, builds it on this Mac with Apple's Swift compiler,
-# installs Convmog.app to /Applications and opens it. Nothing else is touched.
-# Run it again any time: it checks the installed version against GitHub and
-# only rebuilds when there's something new (CONVMOG_FORCE=1 rebuilds anyway).
 set -euo pipefail
 
 REPO="MSreeGaneshNaik/convmog"
@@ -16,20 +11,19 @@ else
   B=""; D=""; O=""; G=""; R=""; N=""; CLR=""
 fi
 STEP=0
-TOTAL=9    # 4 here, then 5 in build.sh
-step() { STEP=$((STEP + 1)); printf '\n%s[%s/%s]%s %s%s%s\n' "$O" "$STEP" "$TOTAL" "$N" "$B" "$*" "$N"; }   # what is happening
-why()  { printf '      %s%s%s\n' "$D" "$*" "$N"; }                                                          # and why
+TOTAL=9
+step() { STEP=$((STEP + 1)); printf '\n%s[%s/%s]%s %s%s%s\n' "$O" "$STEP" "$TOTAL" "$N" "$B" "$*" "$N"; }
+why()  { printf '      %s%s%s\n' "$D" "$*" "$N"; }
 ok()   { printf '      %s✓%s %s\n' "$G" "$N" "$*"; }
 die()  { printf '\n%s✗ %s%s\n\n' "$R" "$*" "$N" >&2; exit 1; }
 rep()  { local s="" n="$2"; while [ "$n" -gt 0 ]; do s="${s}${1}"; n=$((n - 1)); done; printf '%s' "$s"; }
 
-# Runs "$@" quietly behind an animated bar sized for about $1 seconds; shows its output only if it fails.
 bar() {
   local expect="$1"; shift
   if [ ! -t 1 ]; then "$@"; return; fi
   local log pid start=$SECONDS i=0 t fill
   local frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
-  log="$(mktemp)"
+  log="$TMP/step.log"
   "$@" >"$log" 2>&1 &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
@@ -46,7 +40,6 @@ bar() {
   fi
 }
 
-# The petal mark, the name, and the finish cards (generated, so the box edges line up).
 banner() {
   printf '\n'
   printf '    %s██▄▄ ██▄▄  ▄▄██ ▄▄██%s\n' "$O" "$N"
@@ -93,21 +86,20 @@ card_current() {
   printf '    %s╰──────────────────────────────────────────────╯%s\n\n' "$D" "$N"
 }
 
-# Everything runs from main, so bash has read the whole script before any of it runs:
-# a download cut off half-way does nothing instead of running half an installer.
 main() {
   banner
 
   step "Checking this Mac"
   [ "$(uname -s)" = "Darwin" ] || die "Convmog is a Mac app — run this on macOS."
-  version="$(sw_vers -productVersion)"
+  version="$(SYSTEM_VERSION_COMPAT=0 sw_vers -productVersion)"
   [ "${version%%.*}" -ge 13 ] || die "Convmog needs macOS 13 Ventura or later (this Mac has ${version})."
+  [ -w /Applications ] || die "This account can't add apps to /Applications. Run this from an admin account."
   ok "macOS ${version} on $(uname -m). Convmog needs macOS 13 or later."
 
   step "Looking for the latest version on GitHub"
   why "So a Mac that already has Convmog only rebuilds when something changed."
-  # The newest commit as a bare SHA. Offline or rate-limited → empty, and we simply reinstall.
-  latest="$(curl -fsSL -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/${REPO}/commits/${BRANCH}" 2>/dev/null || true)"
+  latest="$(curl -fsSL --connect-timeout 5 --max-time 15 "https://github.com/${REPO}.git/info/refs?service=git-upload-pack" 2>/dev/null \
+    | grep -ao "[0-9a-f]\{40\} refs/heads/${BRANCH}\$" | cut -d' ' -f1 || true)"
   [[ "$latest" =~ ^[0-9a-f]{40}$ ]] || latest=""
   installed="$(defaults read "${APP}/Contents/Info" ConvmogCommit 2>/dev/null || true)"
   short="${latest:0:7}"
@@ -152,7 +144,6 @@ main() {
 
   step "Downloading the source${tag}"
   why "From github.com/${REPO}, into a temporary folder that is deleted when this finishes."
-  # Download exactly the commit we just checked, so the stamp in the app matches what was built.
   url="https://codeload.github.com/${REPO}/tar.gz/${latest:-refs/heads/${BRANCH}}"
   bar 3 bash -c 'set -o pipefail; curl -fsSL "$1" | tar -xz -C "$2"' _ "$url" "$TMP" \
     || die "Couldn't download from GitHub. Check your connection and try again."

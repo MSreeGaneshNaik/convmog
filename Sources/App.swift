@@ -1,8 +1,6 @@
 import AppKit
 import ServiceManagement
 
-// Convmog — hold Shift while dragging any file and a wheel of formats blooms around your cursor.
-// Release on a wedge: the converted file lands next to the original. Add Option for tools.
 
 @main
 @MainActor
@@ -25,8 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hud: HUD
     private let work = DispatchQueue(label: "convmog.work", qos: .userInitiated)
     private var lastOutputs: [URL] = []
-    private var queue: [(id: Int, title: String, subtitle: String)] = []   // jobs not finished, in run order
+    private var queue: [(id: Int, title: String, subtitle: String)] = []
     private var nextID = 0
+    private var quitWhenDone = false
+    private var termSignal: DispatchSourceSignal?
 
     override init() {
         watcher = DragWatcher()
@@ -43,9 +43,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         wheel.onPick = { [weak self] action, urls in self?.run(action, on: urls) }
         hud.onClick = { [weak self] in self?.revealLast() }
         watcher.start()
-        // Finder's right-click "Convert with Convmog" (Info.plist NSServices) lands in convertFiles below.
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
+        signal(SIGTERM, SIG_IGN)
+        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        term.setEventHandler { Task { @MainActor in NSApp.terminate(nil) } }
+        term.resume()
+        termSignal = term
 
         if !UserDefaults.standard.bool(forKey: "convmog.welcomed") {
             UserDefaults.standard.set(true, forKey: "convmog.welcomed")
@@ -53,7 +57,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: Wheel
 
     private func openWheel(_ urls: [URL], tools: Bool, at point: NSPoint) {
         let convert = Catalog.actions(for: urls, tools: false)
@@ -61,16 +64,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !convert.isEmpty || !toolActions.isEmpty else { return }
         wheel.show(urls: urls, convert: convert, tools: toolActions, toolsMode: tools, at: point)
         if convert.isEmpty, Catalog.wantsFFmpeg(urls) {
-            hud.show(.info, title: "More formats with ffmpeg", subtitle: "brew install ffmpeg")
+            note(.info, "More formats with ffmpeg", "brew install ffmpeg")
         }
     }
 
-    // MARK: Work
+    private func note(_ state: HUD.State, _ title: String, _ subtitle: String) {
+        hud.show(state, title: title, subtitle: subtitle)
+        showNextJob(after: HUD.hold(state) ?? 0)
+    }
+
 
     private func run(_ action: Action, on urls: [URL]) {
+        if let folder = urls.map({ $0.deletingLastPathComponent() }).first(where: { !FileManager.default.isWritableFile(atPath: $0.path) }) {
+            return note(.error, "Can't save next to the original", "\(folder.lastPathComponent) is read-only")
+        }
         switch action.work {
         case .now(let job): start(job, action.verb, on: urls)
-        case .ask(let ask): ask(urls) { [weak self] job in self?.start(job, action.verb, on: urls) }
+        case .ask(let ask): ask(urls) { [weak self] chosen, job in self?.start(job, action.verb, on: chosen) }
         }
     }
 
@@ -86,9 +96,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let job = queue.first else { return .terminateNow }
+        quitWhenDone = true
+        hud.show(.working, title: "Finishing before quitting", subtitle: queue.count == 1 ? job.title : "\(queue.count) jobs left")
+        return .terminateLater
+    }
+
     private func finish(_ result: Result<[URL], Error>, before: Int64) {
-        if !queue.isEmpty { queue.removeFirst() }   // the work queue is serial, so jobs finish in order
-        defer { showNextJob() }
+        if !queue.isEmpty { queue.removeFirst() }
+        defer {
+            if quitWhenDone && queue.isEmpty { NSApp.reply(toApplicationShouldTerminate: true) } else { showNextJob() }
+        }
         switch result {
         case .success(let outputs):
             lastOutputs = outputs
@@ -114,11 +133,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// After a result has had a moment on screen, the pill goes back to the job still running.
-    private func showNextJob() {
+    private func showNextJob(after delay: Double = 1.6) {
         guard let next = queue.first else { return }
         Task {
-            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             if self.queue.first?.id == next.id { self.hud.show(.working, title: next.title, subtitle: next.subtitle) }
         }
     }
@@ -127,7 +145,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) files"
     }
 
-    /// Total size of plain files; 0 when any item is a folder, so we never show a misleading delta.
     private static func bytes(_ urls: [URL]) -> Int64 {
         var total: Int64 = 0
         for u in urls {
@@ -143,7 +160,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.activateFileViewerSelecting(lastOutputs)
     }
 
-    // MARK: Finder right-click: the same actions as the wheel, as a menu you can also drive with the keyboard
 
     private var menuChoice: (urls: [URL], actions: [Action]) = ([], [])
 
@@ -162,7 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.image = a.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
             menu.addItem(item)
         }
-        NSApp.activate(ignoringOtherApps: true)   // so the menu takes the arrow keys and Return
+        NSApp.activate(ignoringOtherApps: true)
         _ = menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
@@ -171,7 +187,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         run(menuChoice.actions[item.tag], on: menuChoice.urls)
     }
 
-    // MARK: Updates: GitHub is asked only when you choose Check for Updates; nothing runs on its own
 
     static let installLine = "curl -fsSL https://raw.githubusercontent.com/MSreeGaneshNaik/convmog/main/install.sh | bash"
 
@@ -181,23 +196,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         request.setValue("application/vnd.github.sha", forHTTPHeaderField: "Accept")
         URLSession.shared.dataTask(with: request) { data, response, _ in
             let ok = (response as? HTTPURLResponse)?.statusCode == 200
-            let latest = ok ? data.map { String(decoding: $0, as: UTF8.self) } : nil
+            let latest = ok ? data.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } : nil
             Task { @MainActor in self.showUpdate(latest) }
         }.resume()
     }
 
     private func showUpdate(_ latest: String?) {
         guard let latest = latest, latest.count == 40 else {
-            return hud.show(.error, title: "Couldn't reach GitHub", subtitle: "Check your connection and try again")
+            return note(.error, "Couldn't reach GitHub", "Check your connection and try again")
         }
         let mine = Bundle.main.object(forInfoDictionaryKey: "ConvmogCommit") as? String ?? ""
-        if mine == latest { return hud.show(.info, title: "Convmog is up to date", subtitle: "Version \(latest.prefix(7))") }
+        if mine.hasPrefix(latest) { return note(.info, "Convmog is up to date", "Version \(latest.prefix(7))") }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(Self.installLine, forType: .string)
-        hud.show(.info, title: "Update available: \(latest.prefix(7))", subtitle: "Install line copied — paste it into Terminal")
+        note(.info, "Update available: \(latest.prefix(7))", "Install line copied — paste it into Terminal")
     }
 
-    // MARK: Menu bar
 
     private func buildStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -257,7 +271,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleLogin() {
         let service = SMAppService.mainApp
-        // Switched off in System Settings: macOS lets only the person switch it back on, there.
         if service.status == .requiresApproval { return SMAppService.openSystemSettingsLoginItems() }
         do {
             if service.status == .enabled {
@@ -272,7 +285,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
-// MARK: - Palette (white glass, black letters, one saffron accent)
 
 @MainActor
 enum Palette {
@@ -282,24 +294,22 @@ enum Palette {
                 blue: CGFloat(v & 0xFF) / 255,
                 alpha: alpha)
     }
-    static let text = hex(0x1D1D1F)                     // black letters on white glass
+    static let text = hex(0x1D1D1F)
     static let muted = hex(0x5E5E63)
-    static let saffron = hex(0xFF8A1F)                  // the one accent: the wedge you're aiming at
+    static let saffron = hex(0xFF8A1F)
     static let saffronInk = hex(0x1A1206)
-    static let ink = hex(0x1D1D1F)                      // tools mode lights a black wedge…
-    static let inkText = NSColor.white                  // …with white letters
-    static let well = NSColor.black                     // wedges and hub, at low opacity over the glass
-    static let rim = NSColor(white: 1, alpha: 0.3)      // inner thickness line on the glass
-    static let lens = NSColor(white: 1, alpha: 0.5)     // the raised hub
+    static let ink = hex(0x1D1D1F)
+    static let inkText = NSColor.white
+    static let well = NSColor.black
+    static let rim = NSColor(white: 1, alpha: 0.3)
+    static let lens = NSColor(white: 1, alpha: 0.5)
     static let lensHover = NSColor(white: 1, alpha: 0.72)
     static let positive = hex(0x2FA866)
     static let negative = hex(0xD93A56)
 }
 
-// MARK: - The mark (the Jericho petals, drawn as vectors so it's sharp at any size)
 
 enum Mark {
-    /// Six quarter-round petals on a 256 grid, y pointing down.
     static let petals = [
         "M 0 0 C 35.346 0 64 28.654 64 64 L 64 128 C 28.654 128 0 99.346 0 64 Z",
         "M 192 64 C 192 99.346 163.346 128 128 128 C 92.654 128 64 99.346 64 64 L 64 0 C 99.346 0 128 28.654 128 64 C 128 28.654 156.654 0 192 0 Z",
@@ -309,7 +319,6 @@ enum Mark {
         "M 192 128 C 227.346 128 256 156.654 256 192 L 256 256 C 220.654 256 192 227.346 192 192 Z",
     ]
 
-    /// The petals as one path, `side` points wide, for a flipped (y-down) context.
     static func path(side: CGFloat) -> NSBezierPath {
         let s = side / 256, path = NSBezierPath()
         for d in petals {
@@ -335,7 +344,6 @@ enum Mark {
         return path
     }
 
-    /// No colour → a template image that follows the menu bar's light and dark.
     static func image(side: CGFloat, color: NSColor? = nil) -> NSImage {
         let image = NSImage(size: NSSize(width: side, height: side), flipped: true) { rect in
             (color ?? .black).setFill()
@@ -348,13 +356,11 @@ enum Mark {
     }
 }
 
-// MARK: - Motion (Apple's damping-ratio + response springs, mapped to Core Animation)
 
 @MainActor
 enum Motion {
     static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
-    /// response = seconds to reach the target; damping 1.0 = no overshoot.
     static func spring(_ keyPath: String, from: Any?, to: Any, response: Double = 0.32, damping: Double = 1.0) -> CAAnimation {
         let a = CASpringAnimation(keyPath: keyPath)
         a.mass = 1
@@ -375,7 +381,6 @@ enum Motion {
         return a
     }
 
-    /// Sets a layer property and animates to it from whatever is on screen right now (interruptible).
     static func animate(_ layer: CALayer, _ keyPath: String, to value: Any, spring: Bool = true, response: Double = 0.32, damping: Double = 1.0, duration: Double = 0.14) {
         let from = layer.presentation()?.value(forKeyPath: keyPath) ?? layer.value(forKeyPath: keyPath)
         CATransaction.begin()

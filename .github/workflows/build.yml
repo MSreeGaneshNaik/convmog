@@ -1,4 +1,3 @@
-# Compiles Convmog on a real Mac and runs its self-test, so a broken build never reaches the install line.
 name: Build
 
 on:
@@ -8,7 +7,11 @@ on:
 
 jobs:
   macos:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5

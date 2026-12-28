@@ -1,8 +1,5 @@
 import AppKit
 
-/// The crop window. It opens beside where the wheel was, showing the picture with the empty edges already
-/// trimmed as a starting point. Drag the corners or edges to resize, drag inside to move, drag anywhere else
-/// for a new area. Return or Done crops; Esc or Cancel leaves the file alone. Several files are asked one by one.
 @MainActor
 final class CropPanel: NSObject {
     static let shared = CropPanel()
@@ -20,11 +17,10 @@ final class CropPanel: NSObject {
     private var anchor = NSPoint.zero
     private var picked: (@MainActor ([Pick]) -> Void)?
     private var failed: (@MainActor (Error) -> Void)?
-    private var session = 0   // a preview that arrives after a new Crop started belongs to the old one
+    private var session = 0
 
     func choose(_ urls: [URL], picked: @escaping @MainActor ([Pick]) -> Void, failed: @escaping @MainActor (Error) -> Void) {
         hidePanel()
-        // A crop still asking hands over what was already picked, so starting another never loses it.
         if !picks.isEmpty { self.picked?(picks) }
         session += 1
         pending = urls
@@ -40,7 +36,6 @@ final class CropPanel: NSObject {
         guard !pending.isEmpty else { return finish() }
         let url = pending.removeFirst()
         let s = session
-        // Previews of big photos and Word documents take a moment; build them off the main thread.
         DispatchQueue.global(qos: .userInitiated).async {
             let preview = Result { try Engine.cropPreview(url) }
             Task { @MainActor in
@@ -74,7 +69,6 @@ final class CropPanel: NSObject {
         next()
     }
 
-    // MARK: The window
 
     private func show(_ url: URL, _ p: Preview) {
         hidePanel()
@@ -94,7 +88,7 @@ final class CropPanel: NSObject {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.appearance = NSAppearance(named: .aqua)   // white glass, like the wheel
+        panel.appearance = NSAppearance(named: .aqua)
 
         let glass = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
         glass.material = .popover
@@ -145,7 +139,6 @@ final class CropPanel: NSObject {
         }
     }
 
-    /// Beside where the wheel was: to the right of the cursor, or to the left when that runs off screen.
     private func placement(for size: NSSize) -> NSPoint {
         let screen = NSScreen.screens.first { NSMouseInRect(anchor, $0.frame, false) } ?? NSScreen.main
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -172,12 +165,10 @@ final class CropPanel: NSObject {
     }
 }
 
-/// A borderless panel that can still take Return and Esc, without pulling the app to the front.
 final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-/// The picture with a movable, resizable crop area over it. `area` is 0…1 of the picture, top-left origin.
 @MainActor
 final class CropView: NSView {
     var onChange: ((CGRect) -> Void)?
@@ -186,7 +177,7 @@ final class CropView: NSView {
     private enum Grab { case none, move(CGVector), resize(left: Bool, right: Bool, bottom: Bool, top: Bool), draw(CGPoint) }
 
     private let image: CGImage
-    private var sel = CGRect.zero        // the area in view points, y up
+    private var sel = CGRect.zero
     private var before = CGRect.zero
     private var grab = Grab.none
     private let minSide: CGFloat = 12
@@ -205,7 +196,6 @@ final class CropView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
-    /// The picture fitted into the view, centred.
     private var picture: CGRect {
         let iw = CGFloat(image.width), ih = CGFloat(image.height)
         let k = min(bounds.width / iw, bounds.height / ih)
@@ -231,13 +221,11 @@ final class CropView: NSView {
         ctx.interpolationQuality = .high
         ctx.draw(image, in: p)
 
-        // Dim what will be cut away.
         ctx.addRect(p)
         ctx.addRect(sel)
         ctx.setFillColor(NSColor(white: 0, alpha: 0.5).cgColor)
         ctx.fillPath(using: .evenOdd)
 
-        // Faint thirds, to help framing.
         let thirds: [CGFloat] = [1.0 / 3, 2.0 / 3]
         ctx.setStrokeColor(NSColor(white: 1, alpha: 0.4).cgColor)
         ctx.setLineWidth(0.5)
@@ -254,7 +242,6 @@ final class CropView: NSView {
         ctx.setLineWidth(1.5)
         ctx.stroke(sel.insetBy(dx: 0.75, dy: 0.75))
 
-        // Corner grips.
         let g = min(16, sel.width / 3, sel.height / 3)
         let corners: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
             (sel.minX, sel.minY, 1, 1), (sel.maxX, sel.minY, -1, 1), (sel.minX, sel.maxY, 1, -1), (sel.maxX, sel.maxY, -1, -1),
@@ -273,13 +260,13 @@ final class CropView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         if event.clickCount == 2, sel.contains(p) { onConfirm?(); return }
         before = sel
-        let t: CGFloat = 10
-        let alongY = p.y > sel.minY - t && p.y < sel.maxY + t
-        let alongX = p.x > sel.minX - t && p.x < sel.maxX + t
-        let left = alongY && abs(p.x - sel.minX) < t
-        let right = alongY && !left && abs(p.x - sel.maxX) < t
-        let bottom = alongX && abs(p.y - sel.minY) < t
-        let top = alongX && !bottom && abs(p.y - sel.maxY) < t
+        let tx = min(10, sel.width / 4), ty = min(10, sel.height / 4)
+        let alongY = p.y > sel.minY - ty && p.y < sel.maxY + ty
+        let alongX = p.x > sel.minX - tx && p.x < sel.maxX + tx
+        let left = alongY && abs(p.x - sel.minX) < tx
+        let right = alongY && !left && abs(p.x - sel.maxX) < tx
+        let bottom = alongX && abs(p.y - sel.minY) < ty
+        let top = alongX && !bottom && abs(p.y - sel.maxY) < ty
         if left || right || bottom || top {
             grab = .resize(left: left, right: right, bottom: bottom, top: top)
         } else if sel.contains(p) {
@@ -304,10 +291,11 @@ final class CropView: NSView {
             sel.origin = CGPoint(x: x, y: y)
         case .resize(let left, let right, let bottom, let top):
             var x0 = sel.minX, x1 = sel.maxX, y0 = sel.minY, y1 = sel.maxY
-            if left { x0 = min(p.x, x1 - minSide) }
-            if right { x1 = max(p.x, x0 + minSide) }
-            if bottom { y0 = min(p.y, y1 - minSide) }
-            if top { y1 = max(p.y, y0 + minSide) }
+            let mw = min(minSide, pic.width), mh = min(minSide, pic.height)
+            if left { x0 = min(p.x, x1 - mw) }
+            if right { x1 = max(p.x, x0 + mw) }
+            if bottom { y0 = min(p.y, y1 - mh) }
+            if top { y1 = max(p.y, y0 + mh) }
             sel = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
         case .draw(let a):
             sel = CGRect(x: min(a.x, p.x), y: min(a.y, p.y), width: abs(p.x - a.x), height: abs(p.y - a.y))
@@ -317,8 +305,8 @@ final class CropView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        // A click outside the area (not a drag) keeps the area it had.
-        if sel.width < minSide || sel.height < minSide {
+        let pic = picture
+        if case .draw = grab, sel.width < min(minSide, pic.width) || sel.height < min(minSide, pic.height) {
             sel = before
             needsDisplay = true
             onChange?(area)
