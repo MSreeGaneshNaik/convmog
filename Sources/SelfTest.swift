@@ -1,6 +1,7 @@
 import AppKit
 import ImageIO
 import PDFKit
+import AVFoundation
 
 enum SelfTest {
     static func run() -> Bool {
@@ -29,6 +30,9 @@ enum SelfTest {
         let at = { (name: String) in URL(fileURLWithPath: "/x/" + name) }
         check(Catalog.kind(at("a.tar.gz")) == .archive, "a.tar.gz is an archive")
         check(Catalog.kind(at("log.gz")) == .other, "a lone .gz is not an archive")
+        check(Catalog.kind(at("app.tar.gz.sha256")) == .other, "the checksum of a .tar.gz is not an archive")
+        check(Engine.unique(dir, "Twin", "png").path.lowercased() != Engine.unique(dir, "twin", "png").path.lowercased(),
+              "names that differ only in case get separate files")
         check(Catalog.kind(at("clip.MP4")) == .video, "MP4 is a video")
         check(Catalog.kind(at("pic.jpeg")) == .image, "JPEG is an image")
         check(Catalog.allAre([at("pic.jpeg")], "jpg"), "jpeg counts as jpg")
@@ -99,6 +103,8 @@ enum SelfTest {
             check(frameCount(ico) == 7 && icoFits, "an ICO holds 7 sizes with the wide logo fitted (got \(frameCount(ico)) sizes, fitted \(icoFits))")
             let icns = try Engine.convertImage(banner, uti: "com.apple.icns", ext: "icns"), icnsFits = try fitted(icns)
             check(frameCount(icns) == 7 && icnsFits, "an ICNS holds 7 sizes with the wide logo fitted (got \(frameCount(icns)) sizes, fitted \(icnsFits))")
+            let fromIco = (try? Engine.convertImage(ico, uti: "public.png", ext: "png")).flatMap(Engine.pixelSize)
+            check(fromIco.map { $0 == (256, 256) } == true, "an ICO opens at its biggest size (got \(String(describing: fromIco)))")
             let vectorLogo = try Engine.mergeToPDF([banner])
             check(Catalog.actions(for: [vectorLogo], tools: false).contains { $0.label == "ICO" }, "a one-page PDF is offered ICO")
             let pdfIcon = try Engine.makeIcon(vectorLogo, ext: "ico"), pdfFits = try fitted(pdfIcon)
@@ -134,6 +140,12 @@ enum SelfTest {
             check(try Engine.loadDoc(Engine.convertDoc(md, to: "docx")).string.contains("milk"), "Markdown becomes a Word file with its text")
             let printed = try Engine.openPDF(Engine.convertDoc(md, to: "pdf"))
             check(printed.pageCount >= 1 && (printed.string ?? "").contains("Shopping"), "Markdown becomes a PDF with its text")
+            let accented = dir.appendingPathComponent("cafe.html")
+            try "<p>café — “hi”</p>".write(to: accented, atomically: true, encoding: .utf8)
+            let plain = (try? String(contentsOf: Engine.convertDoc(accented, to: "txt"), encoding: .utf8)) ?? ""
+            let loaded = (try? Engine.loadDoc(accented))?.string ?? ""
+            check(plain.contains("café — “hi”") && loaded.contains("café"),
+                  "an HTML page without a charset is read as UTF-8 (got \"\(plain)\", \"\(loaded)\")")
             let html = dir.appendingPathComponent("page.html")
             try "<html><body><img src='https://example.invalid/pixel.png'><h1>Hello page</h1></body></html>"
                 .write(to: html, atomically: true, encoding: .utf8)
@@ -150,6 +162,38 @@ enum SelfTest {
             let back = (try? String(contentsOf: opened.appendingPathComponent("a.txt"), encoding: .utf8)) ?? ""
             let backDash = (try? String(contentsOf: opened.appendingPathComponent("-m"), encoding: .utf8)) ?? ""
             check(back == "alpha" && backDash == "dash", "ZIP then Extract gives back both files (got \"\(back)\", \"\(backDash)\")")
+            let site = dir.appendingPathComponent("far/site")
+            try fm.createDirectory(at: site, withIntermediateDirectories: true)
+            try "inner".write(to: site.appendingPathComponent("index.txt"), atomically: true, encoding: .utf8)
+            let mixed = try Engine.extract(Engine.zip([site, alpha]))
+            let inner = (try? String(contentsOf: mixed.appendingPathComponent("site/index.txt"), encoding: .utf8)) ?? ""
+            let loose = (try? String(contentsOf: mixed.appendingPathComponent("a.txt"), encoding: .utf8)) ?? ""
+            check(inner == "inner" && loose == "alpha", "ZIP of items from two folders keeps the folder's insides (got \"\(inner)\", \"\(loose)\")")
+            let twin = dir.appendingPathComponent("far/a.txt")
+            try "twin".write(to: twin, atomically: true, encoding: .utf8)
+            check((try? Engine.zip([alpha, twin])) == nil, "ZIP refuses two items with the same name")
+
+            let before = dir.appendingPathComponent("before.pdf"), after = dir.appendingPathComponent("after.pdf")
+            try Data(count: 10).write(to: before)
+            try Data(count: 20).write(to: after)
+            check((try? Engine.shrunk(after, from: before)) == nil && !fm.fileExists(atPath: after.path), "a compressed file that came out bigger is removed")
+            check((try? Engine.shrunk(before, from: sheet)) == before, "a compressed file that came out smaller is kept")
+
+            let hires = dir.appendingPathComponent("hires.wav")
+            if let format = AVAudioFormat(standardFormatWithSampleRate: 96000, channels: 2),
+               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 9600) {
+                buffer.frameLength = 9600
+                let file = try AVAudioFile(forWriting: hires, settings: [
+                    AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 96000, AVNumberOfChannelsKey: 2,
+                    AVLinearPCMBitDepthKey: 24, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+                ])
+                try file.write(from: buffer)
+            }
+            do {
+                _ = try Engine.afconvert(hires, ext: "m4a", args: ["-f", "m4af", "-d", "aac", "-b", "256000"])
+            } catch {
+                failures.append("a 96 kHz recording becomes an M4A (got \(error.localizedDescription))")
+            }
 
             let wide = try makePNG(in: dir, "wide.png", 4000, 300) { ctx in
                 ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 4000, height: 300))
@@ -178,6 +222,14 @@ enum SelfTest {
             let frames = CGImageSourceCreateWithURL(anim as CFURL, nil).map(CGImageSourceGetCount) ?? 0
             check(frames == 2, "the test GIF has two frames (got \(frames))")
             check((try? Engine.rotateImage(anim)) == nil, "Rotate refuses an animated GIF")
+            let apng = dir.appendingPathComponent("anim.png")
+            let apngDelay = [kCGImagePropertyPNGDictionary: [kCGImagePropertyAPNGDelayTime: 0.1]] as CFDictionary
+            if let dest = CGImageDestinationCreateWithURL(apng as CFURL, "public.png" as CFString, 2, nil) {
+                CGImageDestinationAddImage(dest, try Engine.loadImage(pair), apngDelay)
+                CGImageDestinationAddImage(dest, try Engine.loadImage(second), apngDelay)
+                CGImageDestinationFinalize(dest)
+            }
+            check(frameCount(apng) == 2 && (try? Engine.rotateImage(apng)) == nil, "Rotate refuses an animated PNG (\(frameCount(apng)) frames)")
 
             let broken = dir.appendingPathComponent("broken.png")
             fm.createFile(atPath: broken.path, contents: Data("not a picture".utf8))

@@ -33,15 +33,16 @@ enum Engine {
             if let e = ext { return u.appendingPathExtension(e) }
             return u
         }
+        let key = { (u: URL) in u.path.precomposedStringWithCanonicalMapping.lowercased() }
         claimLock.lock()
         defer { claimLock.unlock() }
         var url = make(base)
         var n = 2
-        while FileManager.default.fileExists(atPath: url.path) || claimed.contains(url.path) {
+        while FileManager.default.fileExists(atPath: url.path) || claimed.contains(key(url)) {
             url = make("\(base) \(n)")
             n += 1
         }
-        claimed.insert(url.path)
+        claimed.insert(key(url))
         return url
     }
 
@@ -114,10 +115,16 @@ enum Engine {
             }
         }
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let p = CGImageSourceCopyPropertiesAtIndex(src, bestFrame(src, url), nil) as? [CFString: Any],
               let w = p[kCGImagePropertyPixelWidth] as? Int,
               let h = p[kCGImagePropertyPixelHeight] as? Int else { return nil }
         return (w, h)
+    }
+
+    static func bestFrame(_ src: CGImageSource, _ url: URL) -> Int {
+        guard ["ico", "icns"].contains(Catalog.ext(url)) else { return 0 }
+        let width = { (i: Int) in (CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any])?[kCGImagePropertyPixelWidth] as? Int ?? 0 }
+        return (0..<CGImageSourceGetCount(src)).max { width($0) < width($1) } ?? 0
     }
 
     static func loadImage(_ url: URL, maxPixel: Int? = nil) throws -> CGImage {
@@ -142,7 +149,7 @@ enum Engine {
         if let m = maxPixel ?? pixelSize(url).map({ max($0.0, $0.1) }) {
             opts[kCGImageSourceThumbnailMaxPixelSize] = m
         }
-        guard let image = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+        guard let image = CGImageSourceCreateThumbnailAtIndex(src, bestFrame(src, url), opts as CFDictionary) else {
             throw ConvmogError("Can't decode \(url.lastPathComponent)")
         }
         return image
@@ -150,7 +157,7 @@ enum Engine {
 
     static func metadata(_ url: URL) -> [CFString: Any] {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              var p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return [:] }
+              var p = CGImageSourceCopyPropertiesAtIndex(src, bestFrame(src, url), nil) as? [CFString: Any] else { return [:] }
         p[kCGImagePropertyOrientation] = 1
         if var tiff = p[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
             tiff[kCGImagePropertyTIFFOrientation] = 1
@@ -211,17 +218,18 @@ enum Engine {
 
     static func sourceHasAlpha(_ url: URL) -> Bool {
         if let s = CGImageSourceCreateWithURL(url as CFURL, nil),
-           let p = CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any],
+           let p = CGImageSourceCopyPropertiesAtIndex(s, bestFrame(s, url), nil) as? [CFString: Any],
            let a = p[kCGImagePropertyHasAlpha] as? Bool { return a }
         guard let t = UTType(filenameExtension: Catalog.ext(url)) else { return true }
         return !(t.conforms(to: .jpeg) || t.conforms(to: .rawImage))
     }
 
     static func refuseAnimated(_ src: URL) throws {
-        guard Catalog.ext(src) == "gif", let s = CGImageSourceCreateWithURL(src as CFURL, nil),
+        let e = Catalog.ext(src)
+        guard ["gif", "png", "apng", "webp"].contains(e), let s = CGImageSourceCreateWithURL(src as CFURL, nil),
               CGImageSourceGetCount(s) > 1 else { return }
-        let webp = Engine.ffmpeg != nil && !Catalog.writableImages.contains("org.webmproject.webp")
-        throw ConvmogError("Animated GIFs aren't supported by this tool" + (webp ? " — try WEBP, which keeps the animation" : ""))
+        let webp = e != "webp" && Engine.ffmpeg != nil && !Catalog.writableImages.contains("org.webmproject.webp")
+        throw ConvmogError("Animated pictures aren't supported by this tool" + (webp ? " — try WEBP, which keeps the animation" : ""))
     }
 
     static func flatten(_ image: CGImage) throws -> CGImage {
@@ -654,8 +662,15 @@ enum Engine {
     static func compressPDF(_ src: URL) throws -> URL {
         let doc = try openPDF(src)
         guard #available(macOS 13.4, *) else { throw ConvmogError("PDF compression needs macOS 13.4 or later") }
-        return try writePDF(doc, to: output(src, ext: "pdf", suffix: "-small"),
-                            options: [.saveImagesAsJPEGOption: true, .optimizeImagesForScreenOption: true])
+        return try shrunk(writePDF(doc, to: output(src, ext: "pdf", suffix: "-small"),
+                                   options: [.saveImagesAsJPEGOption: true, .optimizeImagesForScreenOption: true]), from: src)
+    }
+
+    static func shrunk(_ out: URL, from src: URL) throws -> URL {
+        let size = { (u: URL) in (try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0 }
+        guard size(out) >= size(src) else { return out }
+        try? FileManager.default.removeItem(at: out)
+        throw ConvmogError("\(src.lastPathComponent) is already as small as it gets")
     }
 
     static func ocrPDF(_ src: URL) throws -> URL {
@@ -871,8 +886,10 @@ enum Engine {
     }
 
     static func afconvert(_ src: URL, ext: String, suffix: String = "", args: [String]) throws -> URL {
+        var a = args
+        if let i = a.firstIndex(of: "aac"), let f = try? AVAudioFile(forReading: src), f.fileFormat.sampleRate > 48000 { a[i] = "aac@48000" }
         let out = output(src, ext: ext, suffix: suffix)
-        return try producing(out) { try run("/usr/bin/afconvert", args + [src.path, out.path]) }
+        return try producing(out) { try run("/usr/bin/afconvert", a + [src.path, out.path]) }
     }
 
 
@@ -898,7 +915,8 @@ enum Engine {
     static func ff(_ src: URL, ext: String, suffix: String = "", args: [String]? = nil) throws -> URL {
         guard let bin = ffmpeg else { throw ConvmogError("Needs ffmpeg — run: brew install ffmpeg") }
         let out = output(src, ext: ext, suffix: suffix)
-        let codec = args ?? ffArgs[ext] ?? []
+        var codec = args ?? ffArgs[ext] ?? []
+        if ext == "mkv", Catalog.avVideo.contains(Catalog.ext(src)) { codec += ["-c:s", "srt"] }
         return try producing(out) {
             try run(bin, ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", src.path] + codec + [out.path])
         }
@@ -918,7 +936,13 @@ enum Engine {
             let text = try loadDoc(src)
             return try producing(out) { try writeAttributed(text, to: out, ext: ext) }
         }
-        return try producing(out) { try run("/usr/bin/textutil", ["-noload", "-convert", ext, "-output", out.path, src.path]) }
+        return try producing(out) { try run("/usr/bin/textutil", noload(src) + ["-convert", ext, "-output", out.path, src.path]) }
+    }
+
+    static func noload(_ src: URL) -> [String] {
+        guard Catalog.canon(Catalog.ext(src)) == "html", let head = try? Data(contentsOf: src, options: .alwaysMapped).prefix(2048),
+              !String(decoding: head, as: UTF8.self).lowercased().contains("charset") else { return ["-noload"] }
+        return ["-noload", "-inputencoding", "UTF-8"]
     }
 
     static func mergeDocs(_ urls: [URL]) throws -> URL {
@@ -936,10 +960,10 @@ enum Engine {
         case "md":
             let text = try String(contentsOf: src, encoding: .utf8)
             return try onMain { markdown(text) }
-        case "html":
+        case "html", "webarchive":
             let temp = FileManager.default.temporaryDirectory.appendingPathComponent("convmog-\(UUID().uuidString).rtf")
             defer { try? FileManager.default.removeItem(at: temp) }
-            try run("/usr/bin/textutil", ["-noload", "-convert", "rtf", "-output", temp.path, src.path])
+            try run("/usr/bin/textutil", noload(src) + ["-convert", "rtf", "-output", temp.path, src.path])
             return try onMain { try NSAttributedString(url: temp, options: [:], documentAttributes: nil) }
         default:
             return try onMain { try NSAttributedString(url: src, options: [:], documentAttributes: nil) }
@@ -1054,13 +1078,16 @@ enum Engine {
                 try run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", src.path, out.path])
             }
         }
-        let dir = urls[0].deletingLastPathComponent()
-        let together = urls.allSatisfy { $0.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL }
-        let out = unique(dir, "Archive", "zip")
-        let items = together ? urls.map { "./" + $0.lastPathComponent } : urls.map(\.path)
-        let flags = ["-r", "-q", "-y"] + (together ? [] : ["-j"])
+        var seen = Set<String>()
+        if let twin = urls.first(where: { !seen.insert($0.lastPathComponent.lowercased()).inserted }) {
+            throw ConvmogError("Two items are called \(twin.lastPathComponent) — rename one first")
+        }
+        let out = unique(urls[0].deletingLastPathComponent(), "Archive", "zip")
+        let groups = Dictionary(grouping: urls) { $0.deletingLastPathComponent().standardizedFileURL }
         return try producing(out) {
-            try run("/usr/bin/zip", flags + [out.path] + items + ["-x", "*.DS_Store"], cwd: dir)
+            for (dir, group) in groups {
+                try run("/usr/bin/zip", ["-r", "-q", "-y", out.path] + group.map { "./" + $0.lastPathComponent } + ["-x", "*.DS_Store"], cwd: dir)
+            }
         }
     }
 

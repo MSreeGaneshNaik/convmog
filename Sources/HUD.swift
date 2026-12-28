@@ -107,18 +107,20 @@ final class HUD {
 
         enter()
 
-        var hold: Double?
-        switch state {
-        case .working: hold = nil
-        case .done: hold = 3.4
-        case .info: hold = 4.5
-        case .error: hold = 6.5
-        }
-        if let hold = hold {
+        if let hold = HUD.hold(state) {
             Task {
                 try? await Task.sleep(nanoseconds: UInt64(hold * 1_000_000_000))
                 if self.generation == g { self.leave() }
             }
+        }
+    }
+
+    static func hold(_ state: State) -> Double? {
+        switch state {
+        case .working: return nil
+        case .done: return 3.4
+        case .info: return 4.5
+        case .error: return 6.5
         }
     }
 

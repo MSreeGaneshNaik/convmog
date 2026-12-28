@@ -23,7 +23,7 @@ bar() {
   if [ ! -t 1 ]; then "$@"; return; fi
   local log pid start=$SECONDS i=0 t fill
   local frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
-  log="$(mktemp)"
+  log="$TMP/step.log"
   "$@" >"$log" 2>&1 &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
@@ -91,13 +91,15 @@ main() {
 
   step "Checking this Mac"
   [ "$(uname -s)" = "Darwin" ] || die "Convmog is a Mac app — run this on macOS."
-  version="$(sw_vers -productVersion)"
+  version="$(SYSTEM_VERSION_COMPAT=0 sw_vers -productVersion)"
   [ "${version%%.*}" -ge 13 ] || die "Convmog needs macOS 13 Ventura or later (this Mac has ${version})."
+  [ -w /Applications ] || die "This account can't add apps to /Applications. Run this from an admin account."
   ok "macOS ${version} on $(uname -m). Convmog needs macOS 13 or later."
 
   step "Looking for the latest version on GitHub"
   why "So a Mac that already has Convmog only rebuilds when something changed."
-  latest="$(curl -fsSL -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/${REPO}/commits/${BRANCH}" 2>/dev/null || true)"
+  latest="$(curl -fsSL --connect-timeout 5 --max-time 15 "https://github.com/${REPO}.git/info/refs?service=git-upload-pack" 2>/dev/null \
+    | grep -ao "[0-9a-f]\{40\} refs/heads/${BRANCH}\$" | cut -d' ' -f1 || true)"
   [[ "$latest" =~ ^[0-9a-f]{40}$ ]] || latest=""
   installed="$(defaults read "${APP}/Contents/Info" ConvmogCommit 2>/dev/null || true)"
   short="${latest:0:7}"

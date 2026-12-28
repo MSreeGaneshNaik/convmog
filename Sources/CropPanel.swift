@@ -260,13 +260,13 @@ final class CropView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         if event.clickCount == 2, sel.contains(p) { onConfirm?(); return }
         before = sel
-        let t: CGFloat = 10
-        let alongY = p.y > sel.minY - t && p.y < sel.maxY + t
-        let alongX = p.x > sel.minX - t && p.x < sel.maxX + t
-        let left = alongY && abs(p.x - sel.minX) < t
-        let right = alongY && !left && abs(p.x - sel.maxX) < t
-        let bottom = alongX && abs(p.y - sel.minY) < t
-        let top = alongX && !bottom && abs(p.y - sel.maxY) < t
+        let tx = min(10, sel.width / 4), ty = min(10, sel.height / 4)
+        let alongY = p.y > sel.minY - ty && p.y < sel.maxY + ty
+        let alongX = p.x > sel.minX - tx && p.x < sel.maxX + tx
+        let left = alongY && abs(p.x - sel.minX) < tx
+        let right = alongY && !left && abs(p.x - sel.maxX) < tx
+        let bottom = alongX && abs(p.y - sel.minY) < ty
+        let top = alongX && !bottom && abs(p.y - sel.maxY) < ty
         if left || right || bottom || top {
             grab = .resize(left: left, right: right, bottom: bottom, top: top)
         } else if sel.contains(p) {
@@ -291,10 +291,11 @@ final class CropView: NSView {
             sel.origin = CGPoint(x: x, y: y)
         case .resize(let left, let right, let bottom, let top):
             var x0 = sel.minX, x1 = sel.maxX, y0 = sel.minY, y1 = sel.maxY
-            if left { x0 = min(p.x, x1 - minSide) }
-            if right { x1 = max(p.x, x0 + minSide) }
-            if bottom { y0 = min(p.y, y1 - minSide) }
-            if top { y1 = max(p.y, y0 + minSide) }
+            let mw = min(minSide, pic.width), mh = min(minSide, pic.height)
+            if left { x0 = min(p.x, x1 - mw) }
+            if right { x1 = max(p.x, x0 + mw) }
+            if bottom { y0 = min(p.y, y1 - mh) }
+            if top { y1 = max(p.y, y0 + mh) }
             sel = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
         case .draw(let a):
             sel = CGRect(x: min(a.x, p.x), y: min(a.y, p.y), width: abs(p.x - a.x), height: abs(p.y - a.y))
@@ -304,7 +305,8 @@ final class CropView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        if sel.width < minSide || sel.height < minSide {
+        let pic = picture
+        if case .draw = grab, sel.width < min(minSide, pic.width) || sel.height < min(minSide, pic.height) {
             sel = before
             needsDisplay = true
             onChange?(area)

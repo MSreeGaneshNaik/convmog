@@ -57,15 +57,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !convert.isEmpty || !toolActions.isEmpty else { return }
         wheel.show(urls: urls, convert: convert, tools: toolActions, toolsMode: tools, at: point)
         if convert.isEmpty, Catalog.wantsFFmpeg(urls) {
-            hud.show(.info, title: "More formats with ffmpeg", subtitle: "brew install ffmpeg")
+            note(.info, "More formats with ffmpeg", "brew install ffmpeg")
         }
+    }
+
+    private func note(_ state: HUD.State, _ title: String, _ subtitle: String) {
+        hud.show(state, title: title, subtitle: subtitle)
+        showNextJob(after: HUD.hold(state) ?? 0)
     }
 
 
     private func run(_ action: Action, on urls: [URL]) {
+        if let folder = urls.map({ $0.deletingLastPathComponent() }).first(where: { !FileManager.default.isWritableFile(atPath: $0.path) }) {
+            return note(.error, "Can't save next to the original", "\(folder.lastPathComponent) is read-only")
+        }
         switch action.work {
         case .now(let job): start(job, action.verb, on: urls)
-        case .ask(let ask): ask(urls) { [weak self] job in self?.start(job, action.verb, on: urls) }
+        case .ask(let ask): ask(urls) { [weak self] chosen, job in self?.start(job, action.verb, on: chosen) }
         }
     }
 
@@ -109,10 +117,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func showNextJob() {
+    private func showNextJob(after delay: Double = 1.6) {
         guard let next = queue.first else { return }
         Task {
-            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             if self.queue.first?.id == next.id { self.hud.show(.working, title: next.title, subtitle: next.subtitle) }
         }
     }
@@ -172,20 +180,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         request.setValue("application/vnd.github.sha", forHTTPHeaderField: "Accept")
         URLSession.shared.dataTask(with: request) { data, response, _ in
             let ok = (response as? HTTPURLResponse)?.statusCode == 200
-            let latest = ok ? data.map { String(decoding: $0, as: UTF8.self) } : nil
+            let latest = ok ? data.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } : nil
             Task { @MainActor in self.showUpdate(latest) }
         }.resume()
     }
 
     private func showUpdate(_ latest: String?) {
         guard let latest = latest, latest.count == 40 else {
-            return hud.show(.error, title: "Couldn't reach GitHub", subtitle: "Check your connection and try again")
+            return note(.error, "Couldn't reach GitHub", "Check your connection and try again")
         }
         let mine = Bundle.main.object(forInfoDictionaryKey: "ConvmogCommit") as? String ?? ""
-        if mine == latest { return hud.show(.info, title: "Convmog is up to date", subtitle: "Version \(latest.prefix(7))") }
+        if mine.hasPrefix(latest) { return note(.info, "Convmog is up to date", "Version \(latest.prefix(7))") }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(Self.installLine, forType: .string)
-        hud.show(.info, title: "Update available: \(latest.prefix(7))", subtitle: "Install line copied — paste it into Terminal")
+        note(.info, "Update available: \(latest.prefix(7))", "Install line copied — paste it into Terminal")
     }
 
 

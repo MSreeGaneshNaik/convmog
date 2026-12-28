@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 
 APP="build/Convmog.app"
 ARCH="$(uname -m)"
+[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && ARCH=arm64
 MODE="${1:-}"
 
 if [ -t 1 ]; then
@@ -41,7 +42,7 @@ bar() {
   fi
 }
 
-command -v swiftc >/dev/null 2>&1 || die "swiftc not found. Install the Command Line Tools first:  xcode-select --install"
+xcrun --find swiftc >/dev/null 2>&1 || die "swiftc not found. Install the Command Line Tools first:  xcode-select --install"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -60,7 +61,7 @@ why "Adding its settings file, its version stamp and its icon in every size macO
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 if [ -z "${CONVMOG_COMMIT:-}" ] && git rev-parse HEAD >/dev/null 2>&1; then
   CONVMOG_COMMIT="$(git rev-parse HEAD)"
-  git diff --quiet HEAD 2>/dev/null || CONVMOG_COMMIT="${CONVMOG_COMMIT}-dirty"
+  [ -z "$(git status --porcelain 2>/dev/null)" ] || CONVMOG_COMMIT="${CONVMOG_COMMIT}-dirty"
 fi
 plutil -insert ConvmogCommit -string "${CONVMOG_COMMIT:-unknown}" "$APP/Contents/Info.plist"
 if [ -f Resources/AppIcon.png ]; then
@@ -87,7 +88,7 @@ step "Running the self-test"
 why "It runs the real engine on real files (images, PDFs, documents, ZIP, icons) before anything is installed."
 result="$("$APP/Contents/MacOS/Convmog" --selftest 2>&1)" \
   || { printf '%s\n' "$result" >&2; die "Self-test failed, so this build was not installed. Your current Convmog is untouched."; }
-ok "All checks passed${result#selftest: ok}"
+ok "All checks passed$(printf '%s\n' "$result" | sed -n 's/^selftest: ok//p')"
 [ "$MODE" = "--check" ] && { ok "Built ${APP}"; exit 0; }
 
 if [ "$MODE" = "--install" ]; then
@@ -98,6 +99,8 @@ else
   why "A trial run; ./build.sh --install puts it in /Applications."
 fi
 if [ "$MODE" = "--install" ]; then
+  [ -z "$(find /Applications/Convmog.app ! -user "$(id -u)" -print -quit 2>/dev/null)" ] \
+    || die "/Applications/Convmog.app belongs to another account. Move it to the Trash in Finder, then run this again."
   rm -rf /Applications/Convmog.app.new
   cp -R "$APP" /Applications/Convmog.app.new || die "Couldn't copy into /Applications. Your current Convmog is untouched."
 fi
@@ -107,8 +110,8 @@ if pgrep -x Convmog >/dev/null 2>&1; then
   sleep 0.3
 fi
 if [ "$MODE" = "--install" ]; then
-  rm -rf /Applications/Convmog.app
-  mv /Applications/Convmog.app.new /Applications/Convmog.app
+  rm -rf /Applications/Convmog.app || die "Couldn't remove the old Convmog from /Applications."
+  mv /Applications/Convmog.app.new /Applications/Convmog.app || die "Couldn't move the new Convmog into /Applications."
   open /Applications/Convmog.app
   ok "Installed and opened. Look for the petal mark in the menu bar."
 else

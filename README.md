@@ -70,7 +70,7 @@ Drag several files of the same kind and the action runs on each one, four at a t
 
 ## Private by design
 
-Every conversion runs on your Mac with frameworks Apple ships — ImageIO, PDFKit, AVFoundation and Core Image — plus the built-in `afconvert`, `textutil`, `ditto`, `zip` and `tar`. Your files are never uploaded. Convmog's only network request is the update check, and it runs only when you choose **Check for Updates…**. HTML files are converted without loading the web images and stylesheets they link to. It never overwrites anything: if `photo.heic` exists, you get `photo 2.heic`.
+Every conversion runs on your Mac with frameworks Apple ships — ImageIO, PDFKit, AVFoundation and Core Image — plus the built-in `afconvert`, `textutil`, `ditto`, `zip` and `tar`. Your files are never uploaded. Convmog's only network request is the update check, and it runs only when you choose **Check for Updates…**. HTML files and web archives are converted without loading the web images and stylesheets they link to. It never overwrites anything: if `photo.heic` exists, you get `photo 2.heic`.
 
 ## More formats with ffmpeg
 

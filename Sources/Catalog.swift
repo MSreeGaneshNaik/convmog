@@ -7,7 +7,7 @@ typealias Job = ([URL]) throws -> [URL]
 
 enum Work {
     case now(Job)
-    case ask(@MainActor ([URL], @escaping @MainActor (@escaping Job) -> Void) -> Void)
+    case ask(@MainActor ([URL], @escaping @MainActor ([URL], @escaping Job) -> Void) -> Void)
 }
 
 struct Action {
@@ -58,7 +58,9 @@ enum Catalog {
         if anyVideo.contains(e) { return .video }
         if anyAudio.contains(e) { return .audio }
         if docs.contains(e) { return .doc }
-        if archives.contains(e) || url.lastPathComponent.lowercased().contains(".tar.") { return .archive }
+        if archives.contains(e) || (["gz", "bz2", "xz", "zst", "lz4", "lzma"].contains(e) && url.deletingPathExtension().pathExtension.lowercased() == "tar") {
+            return .archive
+        }
         if e == "svg" { return svgReadable ? .image : .other }
         if let t = UTType(filenameExtension: e), t.conforms(to: .image), readableImages.contains(t.identifier) { return .image }
         return .other
@@ -102,16 +104,16 @@ enum Catalog {
 
 
     static func each(_ f: @escaping (URL) throws -> URL) -> ([URL]) throws -> [URL] {
-        { urls in try gather(urls, name: \.lastPathComponent, f) }
+        { urls in try gather(urls, lanes: urls.contains(where: { kind($0) == .video }) ? 1 : 4, name: \.lastPathComponent, f) }
     }
 
-    static func gather<T>(_ items: [T], name: (T) -> String, _ f: (T) throws -> URL) throws -> [URL] {
+    static func gather<T>(_ items: [T], lanes most: Int = 4, name: (T) -> String, _ f: (T) throws -> URL) throws -> [URL] {
         var results = [Result<URL, Error>?](repeating: nil, count: items.count)
-        let lanes = min(items.count, 4)
+        let lanes = min(items.count, most)
         let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: lanes) { lane in
             for i in stride(from: lane, to: items.count, by: lanes) {
-                let result = Result { try f(items[i]) }
+                let result = autoreleasepool { Result { try f(items[i]) } }
                 lock.lock()
                 results[i] = result
                 lock.unlock()
@@ -146,9 +148,9 @@ enum Catalog {
     static let crop = Action(label: "Crop", detail: "", symbol: "crop", verb: "Cropping", work: .ask { urls, go in
         CropPanel.shared.choose(urls,
                                 picked: { picks in
-                                    go { _ in try gather(picks, name: { $0.url.lastPathComponent }) { try Engine.crop($0.url, to: $0.area) } }
+                                    go(picks.map { $0.url }) { _ in try gather(picks, name: { $0.url.lastPathComponent }) { try Engine.crop($0.url, to: $0.area) } }
                                 },
-                                failed: { error in go { _ in throw error } })
+                                failed: { error in go(urls) { _ in throw error } })
     })
 
     static let zip = tool("ZIP", "archivebox", "Zipping") { try [Engine.zip($0)] }
@@ -208,7 +210,7 @@ enum Catalog {
             format("RTF", "Rich text", each { try Engine.pdfToDoc($0, ext: "rtf") }),
             format("TXT", "Plain text", each(Engine.pdfToText)),
         ]
-        if urls.allSatisfy({ CGPDFDocument($0 as CFURL)?.numberOfPages == 1 }) {
+        if urls.count <= 10, urls.allSatisfy({ CGPDFDocument($0 as CFURL)?.numberOfPages == 1 }) {
             list.append(format("ICO", "Favicon", each { try Engine.makeIcon($0, ext: "ico") }))
             list.append(format("ICNS", "Mac icon", each { try Engine.makeIcon($0, ext: "icns") }))
         }
