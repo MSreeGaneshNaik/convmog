@@ -227,10 +227,8 @@ enum Catalog {
         ]
         // A one-page PDF is usually a vector logo: offer icons drawn from it at every size.
         if urls.allSatisfy({ CGPDFDocument($0 as CFURL)?.numberOfPages == 1 }) {
-            let icons = [("ICO", "com.microsoft.ico", "ico", "Favicon"), ("ICNS", "com.apple.icns", "icns", "Mac icon")]
-            for (label, uti, e, detail) in icons where writableImages.contains(uti) {
-                list.append(format(label, detail, each { try Engine.makeIcon($0, uti: uti, ext: e) }))
-            }
+            list.append(format("ICO", "Favicon", each { try Engine.makeIcon($0, ext: "ico") }))
+            list.append(format("ICNS", "Mac icon", each { try Engine.makeIcon($0, ext: "icns") }))
         }
         return list
     }

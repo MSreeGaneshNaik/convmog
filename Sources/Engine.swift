@@ -304,28 +304,58 @@ enum Engine {
 
     /// ICO and ICNS with every size Windows and macOS ask for. Each is drawn from the source, fitted on a
     /// transparent square, so a wide logo keeps its ends instead of being cut to its middle.
-    static func makeIcon(_ src: URL, uti: String, ext: String) throws -> URL {
+    static func makeIcon(_ src: URL, ext: String) throws -> URL {
         let sides = ext == "ico" ? [16, 24, 32, 48, 64, 128, 256] : [16, 32, 64, 128, 256, 512, 1024]
         let picture: CGImage? = try isVector(src) ? nil : loadImage(src)
-        let out = output(src, ext: ext)
-        return try producing(out) {
-            guard let dest = CGImageDestinationCreateWithURL(out as CFURL, uti as CFString, sides.count, nil) else {
-                throw ConvmogError("This Mac can't write .\(ext)")
+        var pngs: [(side: Int, png: Data)] = []
+        for side in sides {
+            let box = CGRect(x: 0, y: 0, width: side, height: side)
+            let ctx = try canvas(side, side)
+            ctx.clear(box)
+            if let p = picture {
+                ctx.draw(p, in: fit(CGSize(width: p.width, height: p.height), in: box))
+            } else {
+                try drawVector(src, in: ctx, fitting: box)
             }
-            for side in sides {
-                let box = CGRect(x: 0, y: 0, width: side, height: side)
-                let ctx = try canvas(side, side)
-                ctx.clear(box)
-                if let p = picture {
-                    ctx.draw(p, in: fit(CGSize(width: p.width, height: p.height), in: box))
-                } else {
-                    try drawVector(src, in: ctx, fitting: box)
-                }
-                guard let image = ctx.makeImage() else { throw ConvmogError("Couldn't draw the \(side)px icon") }
-                CGImageDestinationAddImage(dest, image, nil)
+            let data = NSMutableData()
+            guard let image = ctx.makeImage(),
+                  let dest = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else {
+                throw ConvmogError("Couldn't draw the \(side)px icon")
             }
-            guard CGImageDestinationFinalize(dest) else { throw ConvmogError("Couldn't encode .\(ext)") }
+            CGImageDestinationAddImage(dest, image, nil)
+            guard CGImageDestinationFinalize(dest) else { throw ConvmogError("Couldn't encode the \(side)px icon") }
+            pngs.append((side, data as Data))
         }
+        let out = output(src, ext: ext)
+        return try producing(out) { try iconFile(pngs, ext: ext).write(to: out) }
+    }
+
+    /// An ICO or ICNS file: a short header and a list of PNGs. Written by hand because ImageIO puts only one size in an ICO.
+    static func iconFile(_ pngs: [(side: Int, png: Data)], ext: String) -> Data {
+        var d = Data()
+        func le16(_ v: Int) { d.append(contentsOf: [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF)]) }
+        func le32(_ v: Int) { le16(v & 0xFFFF); le16(v >> 16) }
+        func be32(_ v: Int) { d.append(contentsOf: [24, 16, 8, 0].map { UInt8(v >> $0 & 0xFF) }) }
+        if ext == "ico" {
+            le16(0); le16(1); le16(pngs.count)
+            var offset = 6 + 16 * pngs.count
+            for p in pngs {
+                d.append(contentsOf: [UInt8(p.side & 0xFF), UInt8(p.side & 0xFF), 0, 0])   // 256 is written as 0
+                le16(1); le16(32); le32(p.png.count); le32(offset)
+                offset += p.png.count
+            }
+            pngs.forEach { d.append($0.png) }
+        } else {
+            let types = [16: "icp4", 32: "icp5", 64: "icp6", 128: "ic07", 256: "ic08", 512: "ic09", 1024: "ic10"]
+            d.append(contentsOf: Array("icns".utf8))
+            be32(8 + pngs.reduce(0) { $0 + 8 + $1.png.count })
+            for p in pngs {
+                d.append(contentsOf: Array((types[p.side] ?? "ic10").utf8))
+                be32(8 + p.png.count)
+                d.append(p.png)
+            }
+        }
+        return d
     }
 
     /// Saves in the source's own format when this Mac can write it, otherwise PNG (alpha) or JPG.
@@ -349,7 +379,7 @@ enum Engine {
     }
 
     static func convertImage(_ src: URL, uti: String, ext: String) throws -> URL {
-        if ext == "ico" || ext == "icns" { return try makeIcon(src, uti: uti, ext: ext) }
+        if ext == "ico" || ext == "icns" { return try makeIcon(src, ext: ext) }
         var image = try loadImage(src)
         if ext == "jpg" || ext == "bmp", hasAlpha(image) { image = try flatten(image) }
         let lossy = ["jpg", "heic", "webp"].contains(ext)

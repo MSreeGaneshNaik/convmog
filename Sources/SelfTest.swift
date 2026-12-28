@@ -115,14 +115,14 @@ enum SelfTest {
             check(frameCount(icns) == 7 && icnsFits, "an ICNS holds 7 sizes with the wide logo fitted (got \(frameCount(icns)) sizes, fitted \(icnsFits))")
             let vectorLogo = try Engine.mergeToPDF([banner])
             check(Catalog.actions(for: [vectorLogo], tools: false).contains { $0.label == "ICO" }, "a one-page PDF is offered ICO")
-            let pdfIcon = try Engine.makeIcon(vectorLogo, uti: "com.microsoft.ico", ext: "ico"), pdfFits = try fitted(pdfIcon)
+            let pdfIcon = try Engine.makeIcon(vectorLogo, ext: "ico"), pdfFits = try fitted(pdfIcon)
             check(frameCount(pdfIcon) == 7 && pdfFits, "a PDF logo becomes a fitted ICO with 7 sizes (got \(frameCount(pdfIcon)), fitted \(pdfFits))")
             if Catalog.svgReadable {
                 let svg = dir.appendingPathComponent("mark.svg")
                 try "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='10'><rect width='40' height='10' fill='#f00'/></svg>"
                     .write(to: svg, atomically: true, encoding: .utf8)
                 check(Catalog.kind(svg) == .image, "an SVG logo counts as a picture")
-                let svgIcon = try Engine.makeIcon(svg, uti: "com.microsoft.ico", ext: "ico"), svgFits = try fitted(svgIcon)
+                let svgIcon = try Engine.makeIcon(svg, ext: "ico"), svgFits = try fitted(svgIcon)
                 check(frameCount(svgIcon) == 7 && svgFits, "an SVG logo becomes a fitted ICO with 7 sizes (got \(frameCount(svgIcon)), fitted \(svgFits))")
             }
 
