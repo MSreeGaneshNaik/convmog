@@ -2,7 +2,7 @@
   <img src="assets/icon.png" width="128" height="128" alt="Convmog app icon: six saffron petals on a white glass tile">
 </p>
 
-<h1 align="center">Convmog <sub>by Jericho</sub></h1>
+<h1 align="center">Convmog</h1>
 
 <p align="center">
   Hold <kbd>⇧</kbd> while dragging any file and drop it on a format.<br>
@@ -118,7 +118,7 @@ There is no Xcode project — just `swiftc` and about 3,400 lines of Swift.
 
 ## Credits
 
-Convmog is made by Jericho, and the petal mark is Jericho's. The ⇧-drag radial gesture was inspired by Tangerine, a Mac app by Leap Studio. Convmog is an independent, from-scratch implementation.
+The petal mark is Jericho's. The ⇧-drag radial gesture was inspired by Tangerine, a Mac app by Leap Studio. Convmog is an independent, from-scratch implementation.
 
 ## License
 

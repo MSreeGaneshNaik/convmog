@@ -45,7 +45,7 @@ banner() {
   printf '    %s██▄▄ ██▄▄  ▄▄██ ▄▄██%s\n' "$O" "$N"
   printf '    %s████▄████▄▄████▄████%s\n' "$O" "$N"
   printf '    %s████████████████████%s    %sC O N V M O G%s\n' "$O" "$N" "$B" "$N"
-  printf '    %s▀████▀████████▀████▀%s    %sby Jericho%s\n' "$O" "$N" "$D" "$N"
+  printf '    %s▀████▀████████▀████▀%s\n' "$O" "$N"
   printf '    %s ▀▀██ ▀▀████▀▀ ██▀▀ %s\n' "$O" "$N"
   printf '    %s ▄▄██ ▄▄████▄▄ ██▄▄ %s    %sHold ⇧ while dragging any file%s\n' "$O" "$N" "$N" "$N"
   printf '    %s▄████▄████████▄████▄%s    %sConverted beside the original,%s\n' "$O" "$N" "$D" "$N"
