@@ -90,7 +90,19 @@ enum SelfTest {
 
             let solid = try Engine.loadImage(sheet)
             check(Engine.sourceHasAlpha(sheet) && !Engine.isTransparent(solid), "a solid picture with an alpha channel isn't transparent")
-            check(try Engine.compressImage(sheet).pathExtension == "jpg", "Compress turns a solid screenshot-style PNG into a JPG")
+            let grain = try makePNG(in: dir, "grain.png", 200, 150) { ctx in
+                guard let data = ctx.data else { return }
+                let count = ctx.bytesPerRow * 150, px = data.bindMemory(to: UInt8.self, capacity: count)
+                var seed: UInt32 = 7
+                for i in 0..<count {
+                    seed = seed &* 1664525 &+ 1013904223
+                    px[i] = i % 4 == 3 ? 255 : UInt8(seed >> 24)
+                }
+            }
+            check(try Engine.compressImage(grain).pathExtension == "jpg", "Compress turns a busy opaque PNG into a smaller JPG")
+            let sha = String(repeating: "b", count: 40)
+            let refs = "001e# service=git-upload-pack\n0000015b\(String(repeating: "a", count: 40)) HEAD\0symref=HEAD:refs/heads/main agent=git\n003f\(sha) refs/heads/main\n0000"
+            check(AppDelegate.mainCommit(in: refs) == sha, "the update check finds main's commit in GitHub's reply")
             let clearLogo = try makePNG(in: dir, "clear-logo.png", 40, 10) { ctx in
                 ctx.clear(CGRect(x: 0, y: 0, width: 40, height: 10))
                 ctx.setFillColor(red); ctx.fill(CGRect(x: 0, y: 3, width: 40, height: 4))

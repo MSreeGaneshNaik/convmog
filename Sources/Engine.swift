@@ -372,14 +372,14 @@ enum Engine {
         let alpha = sourceHasAlpha(src) && isTransparent(image)
         if alpha, Catalog.writableImages.contains("public.heic") {
             let out = output(src, ext: "heic", suffix: "-small")
-            return try producing(out) { try writeImage(image, to: out, uti: "public.heic", quality: 0.6, props: metadata(src)) }
+            return try shrunk(producing(out) { try writeImage(image, to: out, uti: "public.heic", quality: 0.6, props: metadata(src)) }, from: src)
         }
         let isHEIC = Catalog.canon(Catalog.ext(src)) == "heic"
         let pixels = try (alpha ? flatten(image) : image)
         let out = output(src, ext: isHEIC ? "heic" : "jpg", suffix: "-small")
-        return try producing(out) {
+        return try shrunk(producing(out) {
             try writeImage(pixels, to: out, uti: isHEIC ? "public.heic" : "public.jpeg", quality: isHEIC ? 0.55 : 0.7, props: metadata(src))
-        }
+        }, from: src)
     }
 
     static func resizeImage(_ src: URL, factor: Double) throws -> URL {
@@ -948,6 +948,10 @@ enum Engine {
         return try producing(out) { try writeAttributed(all, to: out, ext: "docx") }
     }
 
+    static let docTypes: [String: NSAttributedString.DocumentType] = [
+        "docx": .officeOpenXML, "doc": .docFormat, "odt": .openDocument, "rtf": .rtf, "rtfd": .rtfd, "txt": .plain, "wordml": .wordML, "html": .html,
+    ]
+
     static func loadDoc(_ src: URL) throws -> NSAttributedString {
         switch Catalog.canon(Catalog.ext(src)) {
         case "md":
@@ -959,10 +963,7 @@ enum Engine {
             try run("/usr/bin/textutil", noload(src) + ["-convert", "rtf", "-output", temp.path, src.path])
             return try NSAttributedString(url: temp, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil)
         default:
-            let types: [String: NSAttributedString.DocumentType] = [
-                "docx": .officeOpenXML, "doc": .docFormat, "odt": .openDocument, "rtf": .rtf, "rtfd": .rtfd, "txt": .plain, "wordml": .wordML,
-            ]
-            if let type = types[Catalog.canon(Catalog.ext(src))],
+            if let type = docTypes[Catalog.canon(Catalog.ext(src))],
                let text = try? NSAttributedString(url: src, options: [.documentType: type, .characterEncoding: String.Encoding.utf8.rawValue],
                                                   documentAttributes: nil) { return text }
             return try onMain { try NSAttributedString(url: src, options: [:], documentAttributes: nil) }
@@ -971,10 +972,7 @@ enum Engine {
 
     static func writeAttributed(_ text: NSAttributedString, to out: URL, ext: String) throws {
         if ext == "pdf" { return try printPDF(text, to: out) }
-        let types: [String: NSAttributedString.DocumentType] = [
-            "docx": .officeOpenXML, "rtf": .rtf, "html": .html, "odt": .openDocument, "doc": .docFormat, "txt": .plain,
-        ]
-        guard let type = types[ext] else { throw ConvmogError("Can't write .\(ext)") }
+        guard let type = docTypes[ext] else { throw ConvmogError("Can't write .\(ext)") }
         var attrs: [NSAttributedString.DocumentAttributeKey: Any] = [.documentType: type]
         if type == .plain || type == .html { attrs[.characterEncoding] = String.Encoding.utf8.rawValue }
         let data = try text.data(from: NSRange(location: 0, length: text.length), documentAttributes: attrs)

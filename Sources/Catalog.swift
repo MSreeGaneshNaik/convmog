@@ -263,11 +263,11 @@ enum Catalog {
         if native {
             list += [
                 tool("720p", "arrow.down.circle", "Compressing to 720p",
-                     each { try Engine.exportVideo($0, preset: AVAssetExportPreset1280x720, type: .mp4, ext: "mp4", suffix: "-720p") }),
+                     each { try Engine.shrunk(Engine.exportVideo($0, preset: AVAssetExportPreset1280x720, type: .mp4, ext: "mp4", suffix: "-720p"), from: $0) }),
                 tool("HEVC", "sparkles", "Re-encoding to HEVC",
                      each { try Engine.exportVideo($0, preset: AVAssetExportPresetHEVCHighestQuality, type: .mp4, ext: "mp4", suffix: "-hevc") }),
                 tool("540p", "arrow.down.right.and.arrow.up.left", "Shrinking to 540p",
-                     each { try Engine.exportVideo($0, preset: AVAssetExportPreset960x540, type: .mp4, ext: "mp4", suffix: "-540p") }),
+                     each { try Engine.shrunk(Engine.exportVideo($0, preset: AVAssetExportPreset960x540, type: .mp4, ext: "mp4", suffix: "-540p"), from: $0) }),
                 tool("Mute", "speaker.slash", "Removing audio", each(Engine.muteVideo)),
                 tool("Frame", "photo", "Grabbing a frame", each(Engine.videoFrame)),
                 tool("Clean", "eye.slash", "Removing metadata", each(Engine.stripVideo)),
@@ -277,9 +277,9 @@ enum Catalog {
             }
         } else if Engine.ffmpeg != nil {
             list.append(tool("Compress", "arrow.down.circle", "Compressing",
-                             each { try Engine.ff($0, ext: "mp4", suffix: "-small",
-                                                  args: Engine.x264 + ["-preset", "medium", "-crf", "28",
-                                                                       "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]) }))
+                             each { try Engine.shrunk(Engine.ff($0, ext: "mp4", suffix: "-small",
+                                                                 args: Engine.x264 + ["-preset", "medium", "-crf", "28",
+                                                                                      "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]), from: $0) }))
         }
         list.append(zip)
         return list
@@ -318,7 +318,7 @@ enum Catalog {
         if native {
             list += [
                 tool("Compress", "arrow.down.circle", "Compressing",
-                     each { try Engine.afconvert($0, ext: "m4a", suffix: "-small", args: ["-f", "m4af", "-d", "aac", "-b", "96000"]) }),
+                     each { try Engine.shrunk(Engine.afconvert($0, ext: "m4a", suffix: "-small", args: ["-f", "m4af", "-d", "aac", "-b", "96000"]), from: $0) }),
                 tool("Mono", "speaker.wave.1", "Mixing to mono",
                      each { try Engine.afconvert($0, ext: "m4a", suffix: "-mono", args: ["-f", "m4af", "-d", "aac", "-b", "128000", "-c", "1"]) }),
                 tool("Ringtone", "bell", "Making a ringtone", each(Engine.ringtone)),

@@ -54,36 +54,14 @@ banner() {
   printf '    %s██▀▀ ██▀▀  ▀▀██ ▀▀██%s\n' "$O" "$N"
   printf '\n'
 }
-card_installed() {
-  printf '\n    %s╭──────────────────────────────────────────────╮%s\n' "$D" "$N"
-  printf '    %s│                                              │%s\n' "$D" "$N"
-  printf '    %s│%s  %s✓%s %sConvmog is ready%s                          %s│%s\n' "$D" "$N" "$G" "$N" "$B" "$N" "$D" "$N"
-  printf '    %s│                                              │%s\n' "$D" "$N"
-  printf '    %s│%s  Drag any file, hold ⇧, drop on a format.    %s│%s\n' "$D" "$N" "$D" "$N"
-  printf '    %s│%s  Menu bar petal mark → Open at Login         %s│%s\n' "$D" "$N" "$D" "$N"
-  printf '    %s│%s  keeps it running. Run this line again       %s│%s\n' "$D" "$N" "$D" "$N"
-  printf '    %s│%s  any time to update.                         %s│%s\n' "$D" "$N" "$D" "$N"
-  printf '    %s│                                              │%s\n' "$D" "$N"
-  printf '    %s╰──────────────────────────────────────────────╯%s\n\n' "$D" "$N"
-}
-card_updated() {
-  printf '\n    %s╭──────────────────────────────────────────────╮%s\n' "$D" "$N"
-  printf '    %s│                                              │%s\n' "$D" "$N"
-  printf '    %s│%s  %s✓%s %sConvmog is updated%s                        %s│%s\n' "$D" "$N" "$G" "$N" "$B" "$N" "$D" "$N"
-  printf '    %s│                                              │%s\n' "$D" "$N"
-  printf '    %s│%s  Your settings and login item are kept.      %s│%s\n' "$D" "$N" "$D" "$N"
-  printf '    %s│%s  Run this line again any time to update.     %s│%s\n' "$D" "$N" "$D" "$N"
-  printf '    %s│                                              │%s\n' "$D" "$N"
-  printf '    %s╰──────────────────────────────────────────────╯%s\n\n' "$D" "$N"
-}
-card_current() {
-  printf '\n    %s╭──────────────────────────────────────────────╮%s\n' "$D" "$N"
-  printf '    %s│                                              │%s\n' "$D" "$N"
-  printf '    %s│%s  %s✓%s %sConvmog is up to date%s                     %s│%s\n' "$D" "$N" "$G" "$N" "$B" "$N" "$D" "$N"
-  printf '    %s│                                              │%s\n' "$D" "$N"
-  printf '    %s│%s  Nothing to download or rebuild.             %s│%s\n' "$D" "$N" "$D" "$N"
-  printf '    %s│                                              │%s\n' "$D" "$N"
-  printf '    %s╰──────────────────────────────────────────────╯%s\n\n' "$D" "$N"
+card() {
+  local LC_ALL=en_US.UTF-8 title="$1" line blank
+  shift
+  blank="    ${D}│$(rep ' ' 46)│${N}"
+  printf '\n    %s╭%s╮%s\n%s\n' "$D" "$(rep ─ 46)" "$N" "$blank"
+  printf '    %s│%s  %s✓%s %s%s%s%s%s│%s\n%s\n' "$D" "$N" "$G" "$N" "$B" "$title" "$N" "$(rep ' ' $((42 - ${#title})))" "$D" "$N" "$blank"
+  for line in "$@"; do printf '    %s│%s  %s%s%s│%s\n' "$D" "$N" "$line" "$(rep ' ' $((44 - ${#line})))" "$D" "$N"; done
+  printf '%s\n    %s╰%s╯%s\n\n' "$blank" "$D" "$(rep ─ 46)" "$N"
 }
 
 main() {
@@ -101,7 +79,7 @@ main() {
   latest="$(curl -fsSL --connect-timeout 5 --max-time 15 "https://github.com/${REPO}.git/info/refs?service=git-upload-pack" 2>/dev/null \
     | grep -ao "[0-9a-f]\{40\} refs/heads/${BRANCH}\$" | cut -d' ' -f1 || true)"
   [[ "$latest" =~ ^[0-9a-f]{40}$ ]] || latest=""
-  installed="$(defaults read "${APP}/Contents/Info" ConvmogCommit 2>/dev/null || true)"
+  installed="$(plutil -extract ConvmogCommit raw -o - "${APP}/Contents/Info.plist" 2>/dev/null || true)"
   short="${latest:0:7}"
   had_app=0
   [ -d "$APP" ] && had_app=1
@@ -116,7 +94,7 @@ main() {
       why "It wasn't running, so it's opening now."
       open "$APP"
     fi
-    card_current
+    card "Convmog is up to date" "Nothing to download or rebuild."
     exit 0
   elif [ "$installed" = "$latest" ]; then
     ok "You already have ${short}, but CONVMOG_FORCE=1 asks for a rebuild anyway."
@@ -151,7 +129,12 @@ main() {
   cd "$TMP"/convmog-*
   CONVMOG_STEP="$STEP" CONVMOG_TOTAL="$TOTAL" CONVMOG_COMMIT="$latest" ./build.sh --install
 
-  if [ "$had_app" = 1 ]; then card_updated; else card_installed; fi
+  if [ "$had_app" = 1 ]; then
+    card "Convmog is updated" "Your settings and login item are kept." "Run this line again any time to update."
+  else
+    card "Convmog is ready" "Drag any file, hold ⇧, drop on a format." "Menu bar petal mark → Open at Login" \
+      "keeps it running. Run this line again" "any time to update."
+  fi
 }
 
 main "$@"
