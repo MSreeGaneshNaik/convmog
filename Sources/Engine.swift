@@ -952,13 +952,19 @@ enum Engine {
         switch Catalog.canon(Catalog.ext(src)) {
         case "md":
             let text = try String(contentsOf: src, encoding: .utf8)
-            return try onMain { markdown(text) }
+            return markdown(text)
         case "html", "webarchive":
             let temp = FileManager.default.temporaryDirectory.appendingPathComponent("convmog-\(UUID().uuidString).rtf")
             defer { try? FileManager.default.removeItem(at: temp) }
             try run("/usr/bin/textutil", noload(src) + ["-convert", "rtf", "-output", temp.path, src.path])
-            return try onMain { try NSAttributedString(url: temp, options: [:], documentAttributes: nil) }
+            return try NSAttributedString(url: temp, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil)
         default:
+            let types: [String: NSAttributedString.DocumentType] = [
+                "docx": .officeOpenXML, "doc": .docFormat, "odt": .openDocument, "rtf": .rtf, "rtfd": .rtfd, "txt": .plain, "wordml": .wordML,
+            ]
+            if let type = types[Catalog.canon(Catalog.ext(src))],
+               let text = try? NSAttributedString(url: src, options: [.documentType: type, .characterEncoding: String.Encoding.utf8.rawValue],
+                                                  documentAttributes: nil) { return text }
             return try onMain { try NSAttributedString(url: src, options: [:], documentAttributes: nil) }
         }
     }
@@ -971,7 +977,7 @@ enum Engine {
         guard let type = types[ext] else { throw ConvmogError("Can't write .\(ext)") }
         var attrs: [NSAttributedString.DocumentAttributeKey: Any] = [.documentType: type]
         if type == .plain || type == .html { attrs[.characterEncoding] = String.Encoding.utf8.rawValue }
-        let data = try onMain { try text.data(from: NSRange(location: 0, length: text.length), documentAttributes: attrs) }
+        let data = try text.data(from: NSRange(location: 0, length: text.length), documentAttributes: attrs)
         try data.write(to: out)
     }
 

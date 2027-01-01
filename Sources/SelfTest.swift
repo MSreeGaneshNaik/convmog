@@ -149,6 +149,18 @@ enum SelfTest {
             let md = dir.appendingPathComponent("notes.md")
             try "# Shopping\n\n- **milk** and eggs\n".write(to: md, atomically: true, encoding: .utf8)
             check(try Engine.loadDoc(Engine.convertDoc(md, to: "docx")).string.contains("milk"), "Markdown becomes a Word file with its text")
+            let word = try Engine.convertDoc(md, to: "docx")
+            let offMain = NSMutableString()
+            let done = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                offMain.setString((try? Engine.loadDoc(word))?.string ?? "")
+                if (try? Engine.convertDoc(md, to: "rtf")) != nil { offMain.append(" written") }
+                done.signal()
+            }
+            check(done.wait(timeout: .now() + 10) == .success && offMain.contains("milk") && offMain.contains(" written"),
+                  "documents are read and written without waiting on the main thread (got \"\(offMain)\")")
+            check(DragWatcher.isPromise([NSPasteboard.PasteboardType("com.apple.NSFilePromiseItemMetaData")]) && !DragWatcher.isPromise([.fileURL]),
+                  "a drag that hands over its file only on drop is recognised")
             let printed = try Engine.openPDF(Engine.convertDoc(md, to: "pdf"))
             check(printed.pageCount >= 1 && (printed.string ?? "").contains("Shopping"), "Markdown becomes a PDF with its text")
             let accented = dir.appendingPathComponent("cafe.html")
