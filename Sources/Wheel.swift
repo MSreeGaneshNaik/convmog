@@ -165,7 +165,7 @@ final class WheelView: NSView {
 
     private var centre: CGPoint { CGPoint(x: bounds.midX, y: bounds.midY) }
     private var backing: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
-    private var accent: NSColor { toolsMode ? Palette.ink : Palette.saffron }
+    private var accent: NSColor { toolsMode ? Palette.text : Palette.saffron }
     private var ink: NSColor { toolsMode ? Palette.inkText : Palette.saffronInk }
 
     override init(frame: NSRect) {

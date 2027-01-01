@@ -195,13 +195,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func checkForUpdates() {
         hud.show(.working, title: "Checking for updates", subtitle: "github.com/MSreeGaneshNaik/convmog")
-        var request = URLRequest(url: URL(string: "https://api.github.com/repos/MSreeGaneshNaik/convmog/commits/main")!, timeoutInterval: 15)
-        request.setValue("application/vnd.github.sha", forHTTPHeaderField: "Accept")
-        URLSession.shared.dataTask(with: request) { data, response, _ in
+        let refs = URL(string: "https://github.com/MSreeGaneshNaik/convmog.git/info/refs?service=git-upload-pack")!
+        URLSession.shared.dataTask(with: URLRequest(url: refs, timeoutInterval: 15)) { data, response, _ in
             let ok = (response as? HTTPURLResponse)?.statusCode == 200
-            let latest = ok ? data.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } : nil
+            let latest = ok ? data.flatMap { AppDelegate.mainCommit(in: String(decoding: $0, as: UTF8.self)) } : nil
             Task { @MainActor in self.showUpdate(latest) }
         }.resume()
+    }
+
+    nonisolated static func mainCommit(in refs: String) -> String? {
+        refs.range(of: "[0-9a-f]{40}(?= refs/heads/main\\n)", options: .regularExpression).map { String(refs[$0]) }
     }
 
     private func showUpdate(_ latest: String?) {
@@ -301,7 +304,6 @@ enum Palette {
     static let muted = hex(0x5E5E63)
     static let saffron = hex(0xFF8A1F)
     static let saffronInk = hex(0x1A1206)
-    static let ink = hex(0x1D1D1F)
     static let inkText = NSColor.white
     static let well = NSColor.black
     static let rim = NSColor(white: 1, alpha: 0.3)
