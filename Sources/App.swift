@@ -213,9 +213,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let mine = Bundle.main.object(forInfoDictionaryKey: "ConvmogCommit") as? String ?? ""
         if mine.hasPrefix(latest) { return note(.info, "Convmog is up to date", "Version \(latest.prefix(7))") }
+        let alert = NSAlert()
+        alert.messageText = "Update available: \(latest.prefix(7))"
+        alert.informativeText = "Convmog rebuilds itself in Terminal, which takes about a minute. Anything converting now finishes first."
+        alert.addButton(withTitle: "Update")
+        alert.addButton(withTitle: "Later")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return note(.info, "Update skipped", "Check for Updates… any time") }
+        if let script = Self.writeUpdateScript(), NSWorkspace.shared.open(script) {
+            return note(.info, "Updating in Terminal", "Convmog quits and reopens by itself")
+        }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(Self.installLine, forType: .string)
-        note(.info, "Update available: \(latest.prefix(7))", "Install line copied — paste it into Terminal")
+        note(.info, "Install line copied", "Couldn't open Terminal, so paste it there")
+    }
+
+    static func writeUpdateScript() -> URL? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Update Convmog.command")
+        try? FileManager.default.removeItem(at: url)
+        let body = Data("#!/bin/bash\n\(installLine)\n".utf8)
+        return FileManager.default.createFile(atPath: url.path, contents: body, attributes: [.posixPermissions: 0o755]) ? url : nil
     }
 
 
