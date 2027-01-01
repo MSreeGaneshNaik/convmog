@@ -12,10 +12,16 @@ jobs:
       matrix:
         os: [macos-15, macos-26, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - name: Build and self-test
         run: ./build.sh --check
       - name: Installer script parses
         run: bash -n install.sh
+      - name: Installer end to end
+        if: matrix.os == 'macos-15'
+        run: |
+          bash install.sh
+          bash install.sh | tee second.log
+          grep -q "up to date" second.log
