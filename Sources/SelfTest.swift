@@ -103,6 +103,14 @@ enum SelfTest {
             let sha = String(repeating: "b", count: 40)
             let refs = "001e# service=git-upload-pack\n0000015b\(String(repeating: "a", count: 40)) HEAD\0symref=HEAD:refs/heads/main agent=git\n003f\(sha) refs/heads/main\n0000"
             check(AppDelegate.mainCommit(in: refs) == sha, "the update check finds main's commit in GitHub's reply")
+            if let script = AppDelegate.writeUpdateScript() {
+                let body = (try? String(contentsOf: script, encoding: .utf8)) ?? ""
+                check(fm.isExecutableFile(atPath: script.path) && body.hasPrefix("#!/bin/bash\n") && body.contains(AppDelegate.installLine),
+                      "the update script Terminal runs is executable and runs the install line")
+                try? fm.removeItem(at: script)
+            } else {
+                failures.append("the update script couldn't be written")
+            }
             let clearLogo = try makePNG(in: dir, "clear-logo.png", 40, 10) { ctx in
                 ctx.clear(CGRect(x: 0, y: 0, width: 40, height: 10))
                 ctx.setFillColor(red); ctx.fill(CGRect(x: 0, y: 3, width: 40, height: 4))

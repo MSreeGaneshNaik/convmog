@@ -30,7 +30,7 @@ Convmog needs macOS 13 or later and Apple's Command Line Tools. If they're missi
 
 ### Update
 
-Run the same line again. It compares the version you have with the latest on GitHub: if they match it says **Convmog is up to date** and stops; if not, it downloads, rebuilds and replaces the app in place, keeping your settings. The menu bar menu shows which version you're on, and **Check for Updates…** in it asks GitHub for you: if there's a newer version, the install line is copied, ready to paste into Terminal. To rebuild even when you're up to date, put `CONVMOG_FORCE=1` in front of `bash`: `curl -fsSL … | CONVMOG_FORCE=1 bash`.
+Run the same line again. It compares the version you have with the latest on GitHub: if they match it says **Convmog is up to date** and stops; if not, it downloads, rebuilds and replaces the app in place, keeping your settings. The menu bar menu shows which version you're on, and **Check for Updates…** in it asks GitHub for you: if there's a newer version, it asks whether to update now, and **Update** runs the install line in Terminal for you. To rebuild even when you're up to date, put `CONVMOG_FORCE=1` in front of `bash`: `curl -fsSL … | CONVMOG_FORCE=1 bash`.
 
 ## How it works
 
