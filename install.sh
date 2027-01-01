@@ -80,28 +80,32 @@ main() {
     | grep -ao "[0-9a-f]\{40\} refs/heads/${BRANCH}\$" | cut -d' ' -f1 || true)"
   [[ "$latest" =~ ^[0-9a-f]{40}$ ]] || latest=""
   installed="$(plutil -extract ConvmogCommit raw -o - "${APP}/Contents/Info.plist" 2>/dev/null || true)"
-  short="${latest:0:7}"
+  have="$(plutil -extract CFBundleShortVersionString raw -o - "${APP}/Contents/Info.plist" 2>/dev/null || true)"
+  newest=""
+  [ -n "$latest" ] && newest="$(curl -fsSL --max-time 10 "https://raw.githubusercontent.com/${REPO}/${latest}/Resources/Info.plist" 2>/dev/null \
+    | grep -A1 CFBundleShortVersionString | sed -n 's:.*<string>\(.*\)</string>.*:\1:p' || true)"
+  newest="${newest:-${latest:0:7}}"
   had_app=0
   [ -d "$APP" ] && had_app=1
 
   if [ -z "$latest" ]; then
     why "GitHub didn't answer (offline or busy), so this does a full install of the newest code."
   elif [ "$had_app" = 0 ]; then
-    ok "Latest is ${short}. Convmog isn't installed yet, so it will be downloaded and built."
+    ok "The latest is Convmog ${newest}. It isn't installed yet, so it will be downloaded and built."
   elif [ "$installed" = "$latest" ] && [ "${CONVMOG_FORCE:-0}" != "1" ]; then
-    ok "You already have ${short}, the latest."
+    ok "You already have Convmog ${have}, the latest."
     if ! pgrep -x Convmog >/dev/null; then
       why "It wasn't running, so it's opening now."
       open "$APP"
     fi
-    card "Convmog is up to date" "Nothing to download or rebuild."
+    card "Convmog ${have} is up to date" "Nothing to download or rebuild."
     exit 0
   elif [ "$installed" = "$latest" ]; then
-    ok "You already have ${short}, but CONVMOG_FORCE=1 asks for a rebuild anyway."
-  elif [ -n "$installed" ]; then
-    ok "You have ${installed:0:7}, the latest is ${short}, so it will be updated."
+    ok "You already have Convmog ${have}, but CONVMOG_FORCE=1 asks for a rebuild anyway."
+  elif [ "$have" = "$newest" ]; then
+    ok "You have Convmog ${have}, and a newer build of it is on GitHub, so it will be updated."
   else
-    ok "You have an older Convmog without a version stamp, so it will be updated to ${short}."
+    ok "You have ${have:+Convmog }${have:-an older Convmog}, the latest is ${newest}, so it will be updated."
   fi
 
   step "Checking for Apple's Swift compiler"
@@ -118,7 +122,7 @@ main() {
   TMP="$(mktemp -d)"
   trap 'rm -rf "$TMP"' EXIT
   tag=""
-  [ -n "$short" ] && tag=" ${short}"
+  [ -n "$latest" ] && tag=" of Convmog ${newest}"
 
   step "Downloading the source${tag}"
   why "From github.com/${REPO}, into a temporary folder that is deleted when this finishes."
@@ -129,10 +133,11 @@ main() {
   cd "$TMP"/convmog-*
   CONVMOG_STEP="$STEP" CONVMOG_TOTAL="$TOTAL" CONVMOG_COMMIT="$latest" ./build.sh --install
 
+  now="$(plutil -extract CFBundleShortVersionString raw -o - "${APP}/Contents/Info.plist" 2>/dev/null || true)"
   if [ "$had_app" = 1 ]; then
-    card "Convmog is updated" "Your settings and login item are kept." "Run this line again any time to update."
+    card "Convmog ${now} is updated" "Your settings and login item are kept." "Run this line again any time to update."
   else
-    card "Convmog is ready" "Drag any file, hold ⇧, drop on a format." "Menu bar petal mark → Open at Login" \
+    card "Convmog ${now} is ready" "Drag any file, hold ⇧, drop on a format." "Menu bar petal mark → Open at Login" \
       "keeps it running. Run this line again" "any time to update."
   fi
 }

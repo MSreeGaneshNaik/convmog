@@ -103,6 +103,10 @@ enum SelfTest {
             let sha = String(repeating: "b", count: 40)
             let refs = "001e# service=git-upload-pack\n0000015b\(String(repeating: "a", count: 40)) HEAD\0symref=HEAD:refs/heads/main agent=git\n003f\(sha) refs/heads/main\n0000"
             check(AppDelegate.mainCommit(in: refs) == sha, "the update check finds main's commit in GitHub's reply")
+            let info = Bundle.main.infoDictionary ?? [:]
+            check(AppDelegate.version.range(of: "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$", options: .regularExpression) != nil
+                  && !(info["CFBundleVersion"] as? String ?? "").isEmpty && info["ConvmogBuilt"] is Date,
+                  "the app carries a version number, a build and a build date (got \(AppDelegate.version))")
             if let script = AppDelegate.writeUpdateScript() {
                 let body = (try? String(contentsOf: script, encoding: .utf8)) ?? ""
                 check(fm.isExecutableFile(atPath: script.path) && body.hasPrefix("#!/bin/bash\n") && body.contains(AppDelegate.installLine),

@@ -198,24 +198,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let refs = URL(string: "https://github.com/MSreeGaneshNaik/convmog.git/info/refs?service=git-upload-pack")!
         URLSession.shared.dataTask(with: URLRequest(url: refs, timeoutInterval: 15)) { data, response, _ in
             let ok = (response as? HTTPURLResponse)?.statusCode == 200
-            let latest = ok ? data.flatMap { AppDelegate.mainCommit(in: String(decoding: $0, as: UTF8.self)) } : nil
-            Task { @MainActor in self.showUpdate(latest) }
+            guard ok, let latest = data.flatMap({ AppDelegate.mainCommit(in: String(decoding: $0, as: UTF8.self)) }) else {
+                Task { @MainActor in self.showUpdate(nil, newest: nil) }
+                return
+            }
+            let plist = URL(string: "https://raw.githubusercontent.com/MSreeGaneshNaik/convmog/\(latest)/Resources/Info.plist")!
+            URLSession.shared.dataTask(with: URLRequest(url: plist, timeoutInterval: 15)) { data, _, _ in
+                let info = data.flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) } as? [String: Any]
+                let newest = info?["CFBundleShortVersionString"] as? String
+                Task { @MainActor in self.showUpdate(latest, newest: newest) }
+            }.resume()
         }.resume()
     }
+
+    static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?" }
 
     nonisolated static func mainCommit(in refs: String) -> String? {
         refs.range(of: "[0-9a-f]{40}(?= refs/heads/main\\n)", options: .regularExpression).map { String(refs[$0]) }
     }
 
-    private func showUpdate(_ latest: String?) {
+    private func showUpdate(_ latest: String?, newest: String?) {
         guard let latest = latest, latest.count == 40 else {
             return note(.error, "Couldn't reach GitHub", "Check your connection and try again")
         }
         let mine = Bundle.main.object(forInfoDictionaryKey: "ConvmogCommit") as? String ?? ""
-        if mine.hasPrefix(latest) { return note(.info, "Convmog is up to date", "Version \(latest.prefix(7))") }
+        if mine.hasPrefix(latest) { return note(.info, "Convmog is up to date", "Version \(Self.version)") }
         let alert = NSAlert()
-        alert.messageText = "Update available: \(latest.prefix(7))"
-        alert.informativeText = "Convmog rebuilds itself in Terminal, which takes about a minute. Anything converting now finishes first."
+        alert.messageText = newest.map { $0 == Self.version ? "A newer build of Convmog \($0) is available" : "Convmog \($0) is available" }
+            ?? "A new version of Convmog is available"
+        alert.informativeText = "You have version \(Self.version). Convmog rebuilds itself in Terminal, which takes about a minute. Anything converting now finishes first."
         alert.addButton(withTitle: "Update")
         alert.addButton(withTitle: "Later")
         NSApp.activate(ignoringOtherApps: true)
@@ -254,9 +265,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(Self.note(Engine.ffmpeg != nil ? "Engines: macOS + ffmpeg" : "Engines: macOS built-ins"))
         if Engine.ffmpeg == nil { menu.addItem(Self.note("brew install ffmpeg for MP3, WebM, MKV…")) }
-        if let commit = Bundle.main.object(forInfoDictionaryKey: "ConvmogCommit") as? String {
-            menu.addItem(Self.note("Version \(commit.prefix(7))"))
-        }
+        let built = (Bundle.main.object(forInfoDictionaryKey: "ConvmogBuilt") as? Date)
+            .map { " · built " + DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .none) } ?? ""
+        menu.addItem(Self.note("Version \(Self.version)\(built)"))
         menu.addItem(.separator())
 
         let reveal = NSMenuItem(title: "Show Last Result", action: lastOutputs.isEmpty ? nil : #selector(revealLast), keyEquivalent: "")
@@ -273,12 +284,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
 
+        let about = NSMenuItem(title: "About Convmog", action: #selector(showAbout), keyEquivalent: "")
+        about.target = self
+        menu.addItem(about)
+
         let update = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         update.target = self
         menu.addItem(update)
 
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Convmog", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    @objc private func showAbout() {
+        let repo = "https://github.com/MSreeGaneshNaik/convmog"
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .credits: NSAttributedString(string: repo, attributes: [.link: URL(string: repo)!, .font: NSFont.systemFont(ofSize: 11)]),
+        ])
     }
 
     private static func note(_ title: String) -> NSMenuItem {
