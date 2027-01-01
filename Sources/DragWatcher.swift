@@ -5,6 +5,7 @@ final class DragWatcher: NSObject {
     var onShow: (([URL], Bool, NSPoint) -> Void)?
     var onModeChange: ((Bool) -> Void)?
     var onEnd: (() -> Void)?
+    var onPromise: (() -> Void)?
 
     private let board = NSPasteboard(name: .drag)
     private var timer: Timer?
@@ -12,6 +13,8 @@ final class DragWatcher: NSObject {
     private var countWhileUp = 0
     private var countRead = 0
     private var dragged: [URL]?
+    private var promised = false
+    private var hinted = false
     private var showing = false
     private var toolsMode = false
 
@@ -45,6 +48,8 @@ final class DragWatcher: NSObject {
             mouseWasDown = true
             countRead = countWhileUp
             dragged = nil
+            promised = false
+            hinted = false
             pace(fast: true)
         }
 
@@ -54,12 +59,18 @@ final class DragWatcher: NSObject {
                 countRead = count
                 let urls = (board.readObjects(forClasses: [NSURL.self],
                                               options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
-                if !urls.isEmpty { dragged = urls }
+                if !urls.isEmpty { dragged = urls } else { promised = Self.isPromise(board.types ?? []) }
             }
         }
-        guard let urls = dragged else { return }
-
         let flags = CGEventSource.flagsState(.combinedSessionState)
+        guard let urls = dragged else {
+            if promised, !hinted, flags.contains(.maskShift) {
+                hinted = true
+                onPromise?()
+            }
+            return
+        }
+
         let shift = flags.contains(.maskShift)
         let option = flags.contains(.maskAlternate)
 
@@ -73,6 +84,11 @@ final class DragWatcher: NSObject {
             toolsMode = option
             onModeChange?(option)
         }
+    }
+
+    static func isPromise(_ types: [NSPasteboard.PasteboardType]) -> Bool {
+        let promises: Set<String> = ["com.apple.pasteboard.promised-file-url", "com.apple.NSFilePromiseItemMetaData", "Apple files promise pasteboard type"]
+        return types.contains { promises.contains($0.rawValue) }
     }
 
     private func finishDrag() {

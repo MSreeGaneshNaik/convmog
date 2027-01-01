@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var nextID = 0
     private var quitWhenDone = false
     private var termSignal: DispatchSourceSignal?
+    private var awake: NSObjectProtocol?
 
     override init() {
         watcher = DragWatcher()
@@ -36,10 +37,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Watching for Shift-drags")
         buildStatusItem()
         watcher.onShow = { [weak self] urls, tools, point in self?.openWheel(urls, tools: tools, at: point) }
         watcher.onModeChange = { [weak self] tools in self?.wheel.setToolsMode(tools) }
         watcher.onEnd = { [weak self] in self?.wheel.dismissAfterDrag() }
+        watcher.onPromise = { [weak self] in self?.note(.info, "Drop it in Finder first", "This file only arrives when it's dropped") }
         wheel.onPick = { [weak self] action, urls in self?.run(action, on: urls) }
         hud.onClick = { [weak self] in self?.revealLast() }
         watcher.start()
