@@ -63,7 +63,12 @@ if [ -z "${CONVMOG_COMMIT:-}" ] && git rev-parse HEAD >/dev/null 2>&1; then
   CONVMOG_COMMIT="$(git rev-parse HEAD)"
   [ -z "$(git status --porcelain 2>/dev/null)" ] || CONVMOG_COMMIT="${CONVMOG_COMMIT}-dirty"
 fi
-plutil -insert ConvmogCommit -string "${CONVMOG_COMMIT:-unknown}" "$APP/Contents/Info.plist"
+commit="${CONVMOG_COMMIT:-unknown}"
+build="${commit:0:7}"
+[ "${commit%-dirty}" != "$commit" ] && build="${build}-dirty"
+plutil -insert ConvmogCommit -string "$commit" "$APP/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$build" "$APP/Contents/Info.plist"
+plutil -insert ConvmogBuilt -date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$APP/Contents/Info.plist"
 if [ -f Resources/AppIcon.png ]; then
   ICONSET="build/AppIcon.iconset"
   rm -rf "$ICONSET" && mkdir -p "$ICONSET"
@@ -73,8 +78,7 @@ if [ -f Resources/AppIcon.png ]; then
   done
   iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns" || why "(icon skipped)"
 fi
-version="${CONVMOG_COMMIT:-unknown}"
-ok "Version ${version:0:7}"
+ok "Convmog $(plutil -extract CFBundleShortVersionString raw -o - "$APP/Contents/Info.plist") (build ${build})"
 
 step "Signing it for this Mac"
 why "A local signature, so macOS lets an app you built yourself run."
